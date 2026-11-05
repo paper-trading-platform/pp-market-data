@@ -1,0 +1,23 @@
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vs/
+*.swp
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Build output
+bin/
+obj/
+node_modules/
+dist/
+.angular/
+__pycache__/
+.venv/
+*.pyc
+coverage/
+

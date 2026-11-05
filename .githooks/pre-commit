@@ -1,0 +1,19 @@
+#!/bin/sh
+# pp-market-data: component code is never committed directly on main (umbrella AGENTS.md "WP checklist", ADR-013, ADR-015).
+# Allowed on main: squash or regular merge commits, and commits touching only repo-level files (README, AGENTS.md, Makefile, contracts.version, dotfiles).
+# Enabled by `make hooks` in the umbrella.
+
+branch=$(git symbolic-ref --short -q HEAD)
+[ "$branch" = "main" ] || exit 0
+
+git_dir=$(git rev-parse --git-dir)
+[ -f "$git_dir/SQUASH_MSG" ] && exit 0
+[ -f "$git_dir/MERGE_HEAD" ] && exit 0
+
+blocked=$(git diff --cached --name-only | grep -E '^(dataset-prep|ingestion|tick-writer|market-data-api|ml)/' || true)
+[ -z "$blocked" ] && exit 0
+
+echo "pre-commit: refusing to commit component code directly on main:" >&2
+echo "$blocked" | sed 's/^/  /' >&2
+echo "Use a WP branch:  git switch -c wp/<ID>-<slug> wp/<ID>-base   (or /wp <ID> from the umbrella)" >&2
+exit 1
