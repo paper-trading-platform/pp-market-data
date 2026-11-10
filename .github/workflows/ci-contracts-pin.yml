@@ -1,0 +1,67 @@
+# The contract pin: contracts.version is one exact `contracts/vX.Y.Z`, and pp-platform has that tag (E0.6-md, E0.10).
+# The format rule is the same as contracts/release/check-pins.mjs in pp-platform, rewritten here
+# because services share no code (ADR-003).
+name: contracts-pin
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: pin format
+        id: pin
+        run: |
+          set -eu
+          if [ ! -f contracts.version ]; then
+            echo "::error::contracts.version is missing"
+            exit 1
+          fi
+          # Read the exact bytes: the file must be one line, `contracts/vX.Y.Z`, ending in one LF.
+          # CRLF, spaces, a byte order mark, a range or a second line all fail the match.
+          nl='
+          '
+          content=$(cat contracts.version; printf x)
+          content=${content%x}
+          if ! [[ "$content" =~ ^contracts/v[0-9]+\.[0-9]+\.[0-9]+${nl}$ ]]; then
+            echo "::error::contracts.version must be one line 'contracts/vX.Y.Z' (exact version, no range, suffix, spaces or CRLF) ending in one LF"
+            exit 1
+          fi
+          tag=${content%"$nl"}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "pinned release: $tag"
+
+      - name: the secret is set
+        env:
+          CONTRACTS_READ_TOKEN: ${{ secrets.CONTRACTS_READ_TOKEN }}
+        run: |
+          if [ -z "$CONTRACTS_READ_TOKEN" ]; then
+            echo "::error::CONTRACTS_READ_TOKEN is not set for this repository (read-only token for pp-platform; see docs/wp/E0.6-md.md in pp-platform)"
+            exit 1
+          fi
+
+      - name: pp-platform at the pinned tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: paper-trading-platform/pp-platform
+          ref: refs/tags/${{ steps.pin.outputs.tag }}
+          token: ${{ secrets.CONTRACTS_READ_TOKEN }}
+          path: pp-platform
+          sparse-checkout: contracts
+
+      - name: the release has contracts
+        env:
+          PIN: ${{ steps.pin.outputs.tag }}
+        run: |
+          set -eu
+          test -d pp-platform/contracts || { echo "::error::pp-platform has no contracts/ at $PIN"; exit 1; }
+          ls pp-platform/contracts
