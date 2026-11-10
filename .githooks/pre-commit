@@ -3,6 +3,13 @@
 # Allowed on main: squash or regular merge commits, and commits touching only repo-level files (README, AGENTS.md, Makefile, contracts.version, dotfiles).
 # Enabled by `make hooks` in the umbrella.
 
+# Secret scan first (E0.13): runs on every branch and fails closed.
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-commit: node is required for the secret scan (see make check-tools); commit refused." >&2
+  exit 1
+fi
+node "$(dirname "$0")/secret-scan.mjs" --scan || exit 1
+
 branch=$(git symbolic-ref --short -q HEAD)
 [ "$branch" = "main" ] || exit 0
 
