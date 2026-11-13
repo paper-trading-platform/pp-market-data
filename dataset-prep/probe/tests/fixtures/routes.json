@@ -1,0 +1,75 @@
+{
+  "_note": "synthetic fixtures, regenerate with: uv run python -m tests.make_fixtures",
+  "date": "2026-01-14",
+  "routes": [
+    {
+      "url": "https://data.binance.vision/data/spot/daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-2026-01-14.zip.CHECKSUM",
+      "body_text": "aba483fa362e76a0532464ed562c6f09d7dedf3e78c2f9af9498be4d397c2433  BTCUSDT-aggTrades-2026-01-14.zip\n"
+    },
+    {
+      "url": "https://data.binance.vision/data/spot/daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-2026-01-14.zip",
+      "body_file": "aggtrades.zip"
+    },
+    {
+      "url": "https://data.binance.vision/data/spot/daily/klines/BTCUSDT/1m/BTCUSDT-1m-2026-01-14.zip.CHECKSUM",
+      "body_text": "011a62497669243e524b97d19a2928096f933a98006d7d56e161e350f8a7cf4a  BTCUSDT-1m-2026-01-14.zip\n"
+    },
+    {
+      "url": "https://data.binance.vision/data/spot/daily/klines/BTCUSDT/1m/BTCUSDT-1m-2026-01-14.zip",
+      "body_file": "klines.zip"
+    },
+    {
+      "url": "https://data-api.binance.vision/api/v3/aggTrades",
+      "body_text": "[{\"a\": 1, \"p\": \"43000.12000000\", \"q\": \"0.00100000\", \"f\": 1, \"l\": 1, \"T\": 1768348800123, \"m\": true, \"M\": true}]",
+      "headers": {
+        "content-type": "application/json"
+      }
+    },
+    {
+      "url": "https://api.binance.com/api/v3/aggTrades",
+      "status": 451,
+      "body_text": "{}"
+    },
+    {
+      "url": "https://data.alpaca.markets/v2/stocks/trades",
+      "status": 401,
+      "body_text": "{\"message\":\"forbidden\"}",
+      "headers": {
+        "content-type": "application/json"
+      }
+    },
+    {
+      "url": "https://stooq.com/q/d/l/",
+      "headers": {
+        "content-type": "text/html"
+      },
+      "body_text": "<!DOCTYPE html><html><body>Download needs /q/d/l/?s=aapl.us&i=d&apikey=...</body></html>"
+    },
+    {
+      "url": "https://api.kraken.com/0/public/OHLC",
+      "body_text": "{\"error\": [], \"result\": {\"XXBTZUSD\": [[1768348800, \"43000.0\", \"43010.0\", \"42990.0\", \"43005.0\", \"43002.0\", \"1.5\", 10], [1768348860, \"43000.0\", \"43010.0\", \"42990.0\", \"43005.0\", \"43002.0\", \"1.5\", 10], [1768348920, \"43000.0\", \"43010.0\", \"42990.0\", \"43005.0\", \"43002.0\", \"1.5\", 10]], \"last\": 1}}",
+      "headers": {
+        "content-type": "application/json"
+      }
+    },
+    {
+      "url": "https://api.kraken.com/0/public/Trades",
+      "body_text": "{\"error\": [], \"result\": {\"XXBTZUSD\": [[\"43000.10000\", \"0.01000000\", 1768348800.1234, \"b\", \"m\", \"\", 1], [\"43000.10000\", \"0.01000000\", 1768348800.1234, \"b\", \"m\", \"\", 2], [\"43000.10000\", \"0.01000000\", 1768348800.1234, \"b\", \"m\", \"\", 3], [\"43000.10000\", \"0.01000000\", 1768348800.1234, \"b\", \"m\", \"\", 4]], \"last\": \"1\"}}",
+      "headers": {
+        "content-type": "application/json"
+      }
+    }
+  ],
+  "ws": {
+    "wss://stream.binance.com:9443/ws/btcusdt@aggTrade": [
+      "{\"e\": \"aggTrade\", \"a\": 1, \"p\": \"43000.12\", \"q\": \"0.001\", \"T\": 1768348800123, \"m\": true}",
+      "{\"e\": \"aggTrade\", \"a\": 1, \"p\": \"43000.12\", \"q\": \"0.001\", \"T\": 1768348800123, \"m\": true}",
+      "{\"e\": \"aggTrade\", \"a\": 1, \"p\": \"43000.12\", \"q\": \"0.001\", \"T\": 1768348800123, \"m\": true}",
+      "{\"e\": \"aggTrade\", \"a\": 1, \"p\": \"43000.12\", \"q\": \"0.001\", \"T\": 1768348800123, \"m\": true}",
+      "{\"e\": \"aggTrade\", \"a\": 1, \"p\": \"43000.12\", \"q\": \"0.001\", \"T\": 1768348800123, \"m\": true}"
+    ],
+    "wss://stream.data.alpaca.markets/v2/iex": [
+      "[{\"T\":\"success\",\"msg\":\"connected\"}]"
+    ]
+  }
+}
