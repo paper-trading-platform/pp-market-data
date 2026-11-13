@@ -1,0 +1,42 @@
+[project]
+name = "dataset-prep"
+version = "0.1.0"
+description = "Tick files from any source: reader, writer and validator of the E0.2 tick format"
+requires-python = ">=3.13"
+dependencies = []
+
+[project.scripts]
+dataset-prep = "dataset_prep.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",         # MIT
+    "hypothesis>=6",     # MPL-2.0
+    "ruff>=0.8",         # MIT
+    "mypy>=1.13",        # MIT
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dataset_prep"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["probe"]  # the data source probe (E2a.8) is its own uv project
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]

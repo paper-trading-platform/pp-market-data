@@ -1,8 +1,12 @@
-# Stub targets from the initial setup (E0.1). The folder's first WP replaces them with real ones.
 .PHONY: test lint
 
+# The probe (E2a.8) is a separate uv project with its own gate; this folder's gate runs both.
 test:
-	@echo "market-data/dataset-prep: no tests yet"
+	uv run pytest -q
+	$(MAKE) -C probe test
 
 lint:
-	@echo "market-data/dataset-prep: no linters yet"
+	uv run ruff check .
+	uv run ruff format --check .
+	uv run mypy
+	$(MAKE) -C probe lint
