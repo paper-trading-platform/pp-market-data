@@ -1,0 +1,27 @@
+{
+  "createdAt": "2026-01-01T00:00:00Z",
+  "datasetId": "binance-aggtrades-2026-11-10_2026-11-10",
+  "formatVersion": "1",
+  "priceScale": 8,
+  "qtyScale": 8,
+  "seed": null,
+  "source": "binance-aggtrades",
+  "symbols": [
+    {
+      "files": [
+        {
+          "date": "2026-11-10",
+          "firstSeq": 1,
+          "firstTsUs": 1794268800075986,
+          "lastSeq": 500,
+          "lastTsUs": 1794268858927745,
+          "path": "BTCUSDT/BTCUSDT-2026-11-10.csv.gz",
+          "rows": 500,
+          "sha256": "16868eb3d1b1c46cd6aaea3199379ae50b2558097d0b5a56a169b93ca0b747fa"
+        }
+      ],
+      "symbol": "BTCUSDT"
+    }
+  ],
+  "synthetic": false
+}

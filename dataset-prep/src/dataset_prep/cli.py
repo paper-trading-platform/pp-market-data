@@ -7,8 +7,16 @@ a dataset and 1 when its arguments or the output folder are wrong. A bad command
 
 import argparse
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
+from pathlib import Path
 
+from dataset_prep.adapters.binance import (
+    Tracker,
+    find_files,
+    missing_periods,
+    period_of,
+    symbol_ticks,
+)
 from dataset_prep.synth import SynthParams, generate
 from dataset_prep.tickfile import (
     DAY_US,
@@ -51,6 +59,51 @@ def _synth(args: argparse.Namespace) -> int:
     return 0
 
 
+def _spans(files: dict[str, list[Path]]) -> str:
+    return ", ".join(f"{s} {period_of(fs[0])}..{period_of(fs[-1])}" for s, fs in files.items())
+
+
+def _binance(args: argparse.Namespace) -> int:
+    try:
+        symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+        if not symbols or len(set(symbols)) != len(symbols):
+            raise ValueError("--symbols needs one or more different symbols")
+        files = {s: find_files(args.input_dir, s) for s in symbols}  # all found before any write
+        spans = {(period_of(fs[0]), period_of(fs[-1])) for fs in files.values()}
+        if len(spans) > 1:
+            print("warning: the symbols cover different periods: " + _spans(files), file=sys.stderr)
+        for s, fs in files.items():
+            gaps = missing_periods(fs)
+            if gaps is None:
+                print(
+                    f"warning: {s}: daily and monthly files are mixed, gaps not checked",
+                    file=sys.stderr,
+                )
+            elif gaps:
+                print(f"warning: {s}: no file for {', '.join(gaps)}", file=sys.stderr)
+        periods = sorted(period_of(f) for fs in files.values() for f in fs)
+        dataset_id = args.dataset_id or f"binance-aggtrades-{periods[0]}_{periods[-1]}"
+        created_at = args.created_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        trackers = {s: Tracker() for s in symbols}
+        ticks = {s: symbol_ticks(s, fs, trackers[s]) for s, fs in files.items()}
+        manifest = write_dataset(
+            args.out, dataset_id, "binance-aggtrades", False, None, ticks, created_at
+        )
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    for s, tr in trackers.items():
+        if tr.gaps:
+            print(
+                f"warning: {s}: {tr.gaps} gaps in the aggregate trade ids, {tr.missing} trades "
+                f"missing from the files; first: {'; '.join(tr.examples)}",
+                file=sys.stderr,
+            )
+    rows = sum(f["rows"] for s in manifest["symbols"] for f in s["files"])
+    print(f"wrote {args.out}: {len(symbols)} symbols, {rows} ticks, {periods[0]} to {periods[-1]}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dataset-prep", description="Tick file tools.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -69,6 +122,16 @@ def main(argv: list[str] | None = None) -> int:
     synth.add_argument("--created-at", default=DEFAULT_CREATED_AT, help="manifest createdAt")
     synth.add_argument("--out", default="synth-demo", help="output folder (new, or empty)")
     synth.set_defaults(run=_synth)
+
+    conv = sub.add_parser("binance", help="convert downloaded Binance aggTrades files (plan A)")
+    conv.add_argument(
+        "input_dir", type=Path, help="folder with the .zip or .csv files (searched deeply)"
+    )
+    conv.add_argument("--symbols", required=True, help="comma-separated, e.g. BTCUSDT,ETHUSDT")
+    conv.add_argument("--out", required=True, help="output folder (new, or empty)")
+    conv.add_argument("--dataset-id", help="default: binance-aggtrades-<first>_<last period>")
+    conv.add_argument("--created-at", help="manifest createdAt (default: now, UTC)")
+    conv.set_defaults(run=_binance)
 
     args = parser.parse_args(argv)
     return int(args.run(args))
