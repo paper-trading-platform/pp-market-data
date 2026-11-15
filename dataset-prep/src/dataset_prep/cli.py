@@ -1,5 +1,6 @@
-"""Command line: `dataset-prep validate | synth | binance | download ...`.
+"""Command line: `dataset-prep validate | check | synth | binance | download ...`.
 
+check exits 0 when the dataset has no errors (warnings are fine) and 1 otherwise.
 validate exits 0 when the dataset is valid and 1 when it is not. synth and binance exit 0 when
 they wrote a dataset and 1 when their arguments, files or output folder are wrong. download
 exits 0 only when every requested file is here and verified, 1 when some are missing, failed
@@ -8,6 +9,8 @@ A bad command line exits 2 (argparse).
 """
 
 import argparse
+import json
+import math
 import re
 import sys
 from datetime import UTC, date, datetime
@@ -20,6 +23,7 @@ from dataset_prep.adapters.binance import (
     period_of,
     symbol_ticks,
 )
+from dataset_prep.check import check_dataset, render
 from dataset_prep.download import (
     DEFAULT_BASE_URL,
     DISK_MARGIN,
@@ -116,6 +120,23 @@ def _binance(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check(args: argparse.Namespace) -> int:
+    try:
+        if not math.isfinite(args.max_gap_minutes) or args.max_gap_minutes <= 0 or args.jobs < 1:
+            raise ValueError("--max-gap-minutes must be a number above 0 and --jobs at least 1")
+        rep = check_dataset(
+            args.dir,
+            max_gap_us=int(args.max_gap_minutes * 60_000_000),
+            jobs=args.jobs,
+            format_check=not args.no_format,
+        )
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(rep.to_dict(), indent=2) if args.json else render(rep))
+    return 0 if rep.ok else 1
+
+
 def _gb(n: float) -> str:
     return f"{n / 1e9:.2f} GB"
 
@@ -195,6 +216,25 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("validate", help="check a tick dataset against the E0.2 format")
     check.add_argument("dir", help="the dataset folder (holds manifest.json)")
     check.set_defaults(run=_validate)
+
+    chk = sub.add_parser(
+        "check", help="quality report on a tick dataset: gaps, order, duplicates, counts"
+    )
+    chk.add_argument("dir", help="the dataset folder (holds manifest.json)")
+    chk.add_argument("--json", action="store_true", help="machine-readable output")
+    chk.add_argument(
+        "--max-gap-minutes",
+        type=float,
+        default=60.0,
+        help="a silence longer than this is a warning",
+    )
+    chk.add_argument(
+        "--no-format",
+        action="store_true",
+        help="skip the E0.2 format validation (run `validate` apart)",
+    )
+    chk.add_argument("--jobs", type=int, default=1, help="symbols checked in parallel (processes)")
+    chk.set_defaults(run=_check)
 
     synth = sub.add_parser("synth", help="write a seeded synthetic dataset (plan D)")
     synth.add_argument("--seed", type=int, default=42, help="random seed (default 42)")
