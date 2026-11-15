@@ -13,10 +13,15 @@ from .conftest_helpers import FIXTURES
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    def blocked(*_a: Any, **_k: Any) -> None:
-        raise RuntimeError("network access is blocked in tests")
+    real_connect = socket.socket.connect
 
-    monkeypatch.setattr(socket.socket, "connect", blocked)
+    def only_loopback(self: socket.socket, address: Any, *a: Any, **k: Any) -> Any:
+        host = address[0] if isinstance(address, tuple) else address
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            raise RuntimeError(f"network access is blocked in tests (tried {host})")
+        return real_connect(self, address, *a, **k)
+
+    monkeypatch.setattr(socket.socket, "connect", only_loopback)
     yield
 
 

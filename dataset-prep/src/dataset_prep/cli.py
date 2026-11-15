@@ -1,11 +1,14 @@
-"""Command line: `dataset-prep validate <dir>` and `dataset-prep synth ...`.
+"""Command line: `dataset-prep validate | synth | binance | download ...`.
 
-validate exits 0 when the dataset is valid and 1 when it is not. synth exits 0 when it wrote
-a dataset and 1 when its arguments or the output folder are wrong. A bad command line exits 2
-(argparse).
+validate exits 0 when the dataset is valid and 1 when it is not. synth and binance exit 0 when
+they wrote a dataset and 1 when their arguments, files or output folder are wrong. download
+exits 0 only when every requested file is here and verified, 1 when some are missing, failed
+or left out by --max-gb (or the arguments are wrong), and 2 when the host cannot be reached.
+A bad command line exits 2 (argparse).
 """
 
 import argparse
+import re
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -16,6 +19,15 @@ from dataset_prep.adapters.binance import (
     missing_periods,
     period_of,
     symbol_ticks,
+)
+from dataset_prep.download import (
+    DEFAULT_BASE_URL,
+    DISK_MARGIN,
+    Downloader,
+    FileSpec,
+    Unreachable,
+    free_bytes,
+    periods,
 )
 from dataset_prep.synth import SynthParams, generate
 from dataset_prep.tickfile import (
@@ -104,6 +116,78 @@ def _binance(args: argparse.Namespace) -> int:
     return 0
 
 
+def _gb(n: float) -> str:
+    return f"{n / 1e9:.2f} GB"
+
+
+def _download(args: argparse.Namespace) -> int:
+    try:
+        if args.plan != "A":
+            raise ValueError(
+                "only plan A (Binance public data) has a download; other plans have none"
+            )
+        symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+        if not symbols or any(not re.fullmatch(r"[A-Z0-9]{2,20}", s) for s in symbols):
+            raise ValueError("--symbols needs upper-case symbols such as BTCUSDT,ETHUSDT")
+        if args.max_gb is not None and args.max_gb <= 0:
+            raise ValueError("--max-gb must be above 0")
+        files = [
+            FileSpec(s, p, args.daily)
+            for s in symbols
+            for p in periods(args.from_, args.to, args.daily)
+        ]
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+    dest = Path(args.dest)
+    d = Downloader(args.base_url, dest, min_gap=args.min_gap, say=print)
+    try:
+        entries = d.plan(files)
+        fetch = [e for e in entries if e.state in ("fetch", "unknown")]
+        present = [e for e in entries if e.state == "present"]
+        missing = [e for e in entries if e.state == "missing"]
+        need = sum(e.remaining for e in entries)
+        free = free_bytes(dest)
+        print(
+            f"plan: {len(files)} files, {len(fetch)} to fetch, {len(present)} already here, "
+            f"{len(missing)} missing, {need} bytes ({_gb(need)}) to download, "
+            f"{len(entries) - len(present)} HEAD requests, free disk {_gb(free)}"
+        )
+        for s in symbols:
+            mine = [e for e in entries if e.spec.symbol == s and e.state != "present"]
+            print(f"  {s}: {len(mine)} to fetch, {_gb(sum(e.remaining for e in mine))}")
+        for entry in missing + [x for x in entries if x.state == "unknown"]:
+            what = "missing" if entry.state == "missing" else "size unknown"
+            print(f"{what}: {entry.spec.name} ({entry.note})", file=sys.stderr)
+        if args.dry_run:
+            return 1 if missing or any(e.state == "unknown" for e in entries) else 0
+        if need + DISK_MARGIN > free:
+            print(
+                f"error: not enough free disk space: need {_gb(need)} plus "
+                f"{_gb(DISK_MARGIN)} to spare, "
+                f"free {_gb(free)}",
+                file=sys.stderr,
+            )
+            return 1
+        limit = int(args.max_gb * 1e9) if args.max_gb is not None else None
+        s = d.run(entries, limit)
+    except Unreachable as e:
+        print(
+            f"error: cannot reach {e.netloc} ({e.reason}). Run this on your own machine: "
+            "this network does not reach the host.",
+            file=sys.stderr,
+        )
+        return 2
+    for line in s.problems:
+        print(line, file=sys.stderr)
+    print(
+        f"fetched {s.fetched}, skipped {s.skipped}, missing {s.missing}, failed {s.failed}, "
+        f"{s.bytes} bytes in {s.seconds:.1f} s"
+    )
+    return 0 if not (s.missing or s.failed or s.not_fetched or s.aborted or s.interrupted) else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dataset-prep", description="Tick file tools.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -132,6 +216,23 @@ def main(argv: list[str] | None = None) -> int:
     conv.add_argument("--dataset-id", help="default: binance-aggtrades-<first>_<last period>")
     conv.add_argument("--created-at", help="manifest createdAt (default: now, UTC)")
     conv.set_defaults(run=_binance)
+
+    dl = sub.add_parser("download", help="download Binance aggTrades archives (plan A), resumable")
+    dl.add_argument("--plan", default="A", help="the data plan; only A has a download")
+    dl.add_argument("--symbols", required=True, help="comma-separated, e.g. BTCUSDT,ETHUSDT")
+    dl.add_argument(
+        "--from", dest="from_", required=True, help="first month YYYY-MM (days with --daily)"
+    )
+    dl.add_argument("--to", required=True, help="last month YYYY-MM (days with --daily)")
+    dl.add_argument("--dest", required=True, help="folder for the archives (gitignored, large)")
+    dl.add_argument("--daily", action="store_true", help="daily files instead of monthly")
+    dl.add_argument(
+        "--dry-run", action="store_true", help="only ask the sizes (HEAD) and print the plan"
+    )
+    dl.add_argument("--max-gb", type=float, help="stop before a file that would pass this many GB")
+    dl.add_argument("--base-url", default=DEFAULT_BASE_URL, help=argparse.SUPPRESS)
+    dl.add_argument("--min-gap", type=float, default=1.0, help=argparse.SUPPRESS)
+    dl.set_defaults(run=_download)
 
     args = parser.parse_args(argv)
     return int(args.run(args))
