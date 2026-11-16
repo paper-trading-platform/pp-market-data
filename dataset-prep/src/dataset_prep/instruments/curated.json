@@ -1,0 +1,95 @@
+{
+  "formatVersion": "1",
+  "instruments": [
+    {
+      "symbol": "ADAUSDT",
+      "name": "Cardano / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.00010000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "name": "Avalanche / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.00100000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "BNBUSDT",
+      "name": "BNB / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.01000000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "BTCUSDT",
+      "name": "Bitcoin / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.01000000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "name": "Dogecoin / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.00001000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "ETHUSDT",
+      "name": "Ethereum / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.01000000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "LINKUSDT",
+      "name": "Chainlink / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.00100000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "SOLUSDT",
+      "name": "Solana / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.01000000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "TRXUSDT",
+      "name": "TRON / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.00010000",
+      "status": "active",
+      "synthetic": false
+    },
+    {
+      "symbol": "XRPUSDT",
+      "name": "XRP / Tether",
+      "exchange": "Binance",
+      "currency": "USD",
+      "tickSize": "0.00010000",
+      "status": "active",
+      "synthetic": false
+    }
+  ]
+}

@@ -14,6 +14,8 @@ dev = [
     "hypothesis>=6",     # MPL-2.0
     "ruff>=0.8",         # MIT
     "mypy>=1.13",        # MIT
+    "jsonschema>=4.20",  # MIT, with referencing and rpds-py (MIT) and attrs (MIT)
+    "types-jsonschema>=4.26.0.20261006",
 ]
 
 [build-system]

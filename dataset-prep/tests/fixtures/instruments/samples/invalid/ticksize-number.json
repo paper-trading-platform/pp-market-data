@@ -1,0 +1,23 @@
+{
+  "formatVersion": "1",
+  "instruments": [
+    {
+      "symbol": "BTCUSDT",
+      "name": "Bitcoin / Tether",
+      "exchange": "SYNTHETIC",
+      "currency": "USD",
+      "tickSize": 0.01,
+      "status": "active",
+      "synthetic": true
+    },
+    {
+      "symbol": "ETHUSDT",
+      "name": "Ether / Tether",
+      "exchange": "SYNTHETIC",
+      "currency": "USD",
+      "tickSize": "0.01000000",
+      "status": "active",
+      "synthetic": true
+    }
+  ]
+}

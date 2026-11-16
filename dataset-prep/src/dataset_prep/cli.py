@@ -1,5 +1,6 @@
 """Command line: `dataset-prep validate | check | synth | binance | download ...`.
 
+instruments writes the curated list or a dataset's instruments.json (1 on a problem).
 check exits 0 when the dataset has no errors (warnings are fine) and 1 otherwise.
 validate exits 0 when the dataset is valid and 1 when it is not. synth and binance exit 0 when
 they wrote a dataset and 1 when their arguments, files or output folder are wrong. download
@@ -33,10 +34,12 @@ from dataset_prep.download import (
     free_bytes,
     periods,
 )
+from dataset_prep.instruments import build_for_dataset, dumps, load_curated
 from dataset_prep.synth import SynthParams, generate
 from dataset_prep.tickfile import (
     DAY_US,
     EPOCH,
+    read_manifest,
     total_rows,
     validate_dataset,
     write_dataset,
@@ -137,6 +140,26 @@ def _check(args: argparse.Namespace) -> int:
     return 0 if rep.ok else 1
 
 
+def _instruments(args: argparse.Namespace) -> int:
+    try:
+        if args.what == "curated":
+            out = Path(args.out)
+            text = dumps(load_curated())
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8", newline="\n")
+            print(f"wrote {out}: {len(load_curated()['instruments'])} instruments")
+            return 0
+        root = Path(args.dir)
+        doc = build_for_dataset(read_manifest(root), load_curated(args.curated))
+        text = dumps(doc)  # everything is checked before a file is written
+        (root / "instruments.json").write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {root / 'instruments.json'}: {len(doc['instruments'])} instruments")
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _gb(n: float) -> str:
     return f"{n / 1e9:.2f} GB"
 
@@ -235,6 +258,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     chk.add_argument("--jobs", type=int, default=1, help="symbols checked in parallel (processes)")
     chk.set_defaults(run=_check)
+
+    ins = sub.add_parser("instruments", help="instrument lists (instruments.json, E0.14)")
+    ins_sub = ins.add_subparsers(dest="what", required=True)
+    cur = ins_sub.add_parser("curated", help="write the curated list of real instruments")
+    cur.add_argument("--out", required=True, help="the file to write")
+    cur.set_defaults(run=_instruments)
+    fd = ins_sub.add_parser("from-dataset", help="write <dir>/instruments.json for a dataset")
+    fd.add_argument("dir", help="the dataset folder (holds manifest.json)")
+    fd.add_argument("--curated", help="another curated list (default: the bundled one)")
+    fd.set_defaults(run=_instruments)
 
     synth = sub.add_parser("synth", help="write a seeded synthetic dataset (plan D)")
     synth.add_argument("--seed", type=int, default=42, help="random seed (default 42)")
