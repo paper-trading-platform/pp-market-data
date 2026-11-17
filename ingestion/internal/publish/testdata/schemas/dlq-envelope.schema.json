@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pp-trade.local/contracts/events/schemas/dlq-envelope.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "type",
+    "version",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "eventId": {
+      "$ref": "https://pp-trade.local/contracts/events/schemas/common.schema.json#/$defs/Uuid"
+    },
+    "type": {
+      "const": "DlqEnvelope"
+    },
+    "version": {
+      "const": 1
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "originalTopic",
+        "originalKey",
+        "originalValue",
+        "reason",
+        "failedAtTsUs",
+        "service"
+      ],
+      "properties": {
+        "originalTopic": {
+          "type": "string",
+          "minLength": 1
+        },
+        "originalKey": {
+          "type": "string"
+        },
+        "originalValue": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "failedAtTsUs": {
+          "$ref": "https://pp-trade.local/contracts/events/schemas/common.schema.json#/$defs/TsUs"
+        },
+        "service": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

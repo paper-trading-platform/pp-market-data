@@ -1,0 +1,17 @@
+{
+  "eventId": "a1dd3a28-8c9b-4c8c-8e5b-07b900353111",
+  "type": "DlqEnvelope",
+  "version": 0,
+  "occurredAt": "2026-01-02T03:05:05Z",
+  "payload": {
+    "originalTopic": "order-events",
+    "originalKey": "c3d9d880-14e7-48e0-8b4e-5314ce2c2bc3",
+    "originalValue": "{\"bad\":true}",
+    "reason": {
+      "code": "PROCESSING_ERROR",
+      "message": "retry exhausted"
+    },
+    "failedAtTsUs": 1767323105000000,
+    "service": "order-engine"
+  }
+}

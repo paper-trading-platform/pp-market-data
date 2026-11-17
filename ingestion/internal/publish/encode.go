@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/reader"
@@ -87,10 +88,15 @@ func namespace() [16]byte {
 // same dataset gives the same event ids. The name is the three parts separated by NUL bytes, so
 // ("a", "bc") and ("ab", "c") cannot meet.
 func EventID(datasetID, symbol string, seq int64) string {
+	return UUIDv5(datasetID, symbol, strconv.FormatInt(seq, 10))
+}
+
+// UUIDv5 is the UUIDv5 of the parts, joined by NUL bytes, in the tick namespace.
+func UUIDv5(parts ...string) string {
 	h := sha1.New() //nolint:gosec // see the import
 	ns := namespace()
 	h.Write(ns[:])
-	h.Write([]byte(datasetID + "\x00" + symbol + "\x00" + strconv.FormatInt(seq, 10)))
+	h.Write([]byte(strings.Join(parts, "\x00")))
 	sum := h.Sum(nil)
 	var u [16]byte
 	copy(u[:], sum[:16])

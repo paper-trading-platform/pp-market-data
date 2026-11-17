@@ -1,0 +1,17 @@
+{
+  "eventId": "0e4d8fc8-3f37-4d39-b55e-1605df1da302",
+  "type": "DlqEnvelope",
+  "version": 1.5,
+  "occurredAt": "2026-01-02T03:04:05Z",
+  "payload": {
+    "originalTopic": "ticks",
+    "originalKey": "BTCUSDT",
+    "originalValue": "{}",
+    "reason": {
+      "code": "INVALID_SCHEMA",
+      "message": "payload was invalid"
+    },
+    "failedAtTsUs": 1767323045000000,
+    "service": "tick-writer"
+  }
+}

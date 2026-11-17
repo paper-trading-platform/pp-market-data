@@ -77,11 +77,22 @@ type Producer struct {
 
 // New returns a producer over sink.
 func New(sink Sink, o Options) (*Producer, error) {
+	if o.DatasetID == "" {
+		return nil, errors.New("publish: a dataset id is required")
+	}
+	return build(sink, o)
+}
+
+// NewRaw returns a producer for prepared records (PublishRaw), such as the DLQ's: it has no
+// dataset, so Publish is refused. The queue, the failure and the close rules are the same.
+func NewRaw(sink Sink, queueSize int) (*Producer, error) {
+	return build(sink, Options{QueueSize: queueSize})
+}
+
+func build(sink Sink, o Options) (*Producer, error) {
 	switch {
 	case sink == nil:
 		return nil, errors.New("publish: a sink is required")
-	case o.DatasetID == "":
-		return nil, errors.New("publish: a dataset id is required")
 	case o.QueueSize < 1:
 		return nil, fmt.Errorf("publish: queue size must be at least 1, got %d", o.QueueSize)
 	}
@@ -101,10 +112,26 @@ func (p *Producer) Publish(ctx context.Context, t reader.Tick) error {
 	if err := p.state(); err != nil {
 		return err
 	}
+	if p.dataset == "" {
+		return errors.New("publish: this producer has no dataset id (made with NewRaw): use PublishRaw")
+	}
 	value, err := Encode(t, p.dataset)
 	if err != nil {
 		return err
 	}
+	return p.enqueue(ctx, []byte(t.Symbol), value)
+}
+
+// PublishRaw queues a prepared record with the same rules as Publish: a full queue blocks, a
+// failure stops further sends, Close wakes it.
+func (p *Producer) PublishRaw(ctx context.Context, key, value []byte) error {
+	if err := p.state(); err != nil {
+		return err
+	}
+	return p.enqueue(ctx, key, value)
+}
+
+func (p *Producer) enqueue(ctx context.Context, key, value []byte) error {
 	select {
 	case p.slots <- struct{}{}:
 	case <-ctx.Done():
@@ -128,7 +155,7 @@ func (p *Producer) Publish(ctx context.Context, t reader.Tick) error {
 	}()
 	// The record's context is the producer's, so cancelling the caller's context after Publish
 	// returned does not cancel a record that is already queued.
-	p.sink.Produce(p.ctx, Record{Key: []byte(t.Symbol), Value: value}, done)
+	p.sink.Produce(p.ctx, Record{Key: key, Value: value}, done)
 	return nil
 }
 
