@@ -1,0 +1,7 @@
+# The scope of the first real dataset (E2a.10): Binance spot aggregate trades, every trade.
+# Source: https://data.binance.vision/data/spot/monthly/aggTrades/<SYMBOL>/<SYMBOL>-aggTrades-<YYYY-MM>.zip
+# To add symbols later, copy this file, change `symbols` and `dataset`, and pass it with --list.
+symbols = BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,TRXUSDT
+from = 2025-11
+to = 2026-10
+dataset = binance-2025-11_2026-10

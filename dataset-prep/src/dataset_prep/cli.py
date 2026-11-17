@@ -1,4 +1,4 @@
-"""Command line: `dataset-prep validate | check | synth | binance | download ...`.
+"""Command line: `dataset-prep validate | check | synth | binance | download | first-real ...`.
 
 instruments writes the curated list or a dataset's instruments.json (1 on a problem).
 check exits 0 when the dataset has no errors (warnings are fine) and 1 otherwise.
@@ -14,8 +14,11 @@ import json
 import math
 import re
 import sys
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from dataset_prep.adapters.binance import (
     Tracker,
@@ -34,6 +37,7 @@ from dataset_prep.download import (
     free_bytes,
     periods,
 )
+from dataset_prep.firstreal import ALL, STEPS, load_scope, run_step
 from dataset_prep.instruments import build_for_dataset, dumps, load_curated
 from dataset_prep.synth import SynthParams, generate
 from dataset_prep.tickfile import (
@@ -43,6 +47,8 @@ from dataset_prep.tickfile import (
     total_rows,
     validate_dataset,
     write_dataset,
+    write_dataset_with,
+    write_symbol_files,
 )
 
 DEFAULT_CREATED_AT = "2025-01-01T00:00:00Z"  # fixed, so synthetic output is byte-identical
@@ -82,6 +88,16 @@ def _spans(files: dict[str, list[Path]]) -> str:
     return ", ".join(f"{s} {period_of(fs[0])}..{period_of(fs[-1])}" for s, fs in files.items())
 
 
+def _convert_symbol(
+    root: str, symbol: str, files: list[str]
+) -> tuple[list[dict[str, Any]], Tracker]:
+    """One symbol, start to end. Top level and with plain arguments, so a worker process can
+    run it; it returns the manifest entries and the id-gap counts."""
+    tracker = Tracker()
+    ticks = symbol_ticks(symbol, [Path(f) for f in files], tracker)
+    return write_symbol_files(Path(root), symbol, ticks), tracker
+
+
 def _binance(args: argparse.Namespace) -> int:
     try:
         symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
@@ -103,10 +119,41 @@ def _binance(args: argparse.Namespace) -> int:
         periods = sorted(period_of(f) for fs in files.values() for f in fs)
         dataset_id = args.dataset_id or f"binance-aggtrades-{periods[0]}_{periods[-1]}"
         created_at = args.created_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if args.jobs < 1:
+            raise ValueError("--jobs must be at least 1")
         trackers = {s: Tracker() for s in symbols}
-        ticks = {s: symbol_ticks(s, fs, trackers[s]) for s, fs in files.items()}
-        manifest = write_dataset(
-            args.out, dataset_id, "binance-aggtrades", False, None, ticks, created_at
+        paths = {s: [str(f) for f in fs] for s, fs in files.items()}
+
+        def write_symbols(root: Path, ordered: list[str]) -> list[list[dict[str, Any]]]:
+            if args.jobs == 1 or len(ordered) == 1:
+                results = [_convert_symbol(str(root), s, paths[s]) for s in ordered]
+            else:
+                with ProcessPoolExecutor(max_workers=min(args.jobs, len(ordered))) as pool:
+                    futures = [
+                        pool.submit(_convert_symbol, str(root), s, paths[s]) for s in ordered
+                    ]
+                    try:
+                        results = [f.result() for f in futures]
+                    except BrokenProcessPool as e:
+                        raise ValueError(
+                            "a worker process died; run again with --jobs 1 to see why"
+                        ) from e
+                    finally:
+                        for f in futures:
+                            f.cancel()
+            for s, (_, tr) in zip(ordered, results, strict=True):
+                trackers[s] = tr
+            return [entries for entries, _ in results]
+
+        manifest = write_dataset_with(
+            args.out,
+            dataset_id,
+            "binance-aggtrades",
+            False,
+            None,
+            symbols,
+            write_symbols,
+            created_at,
         )
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -232,6 +279,26 @@ def _download(args: argparse.Namespace) -> int:
     return 0 if not (s.missing or s.failed or s.not_fetched or s.aborted or s.interrupted) else 1
 
 
+def _first_real(args: argparse.Namespace) -> int:
+    try:
+        if args.jobs < 1:
+            raise ValueError("--jobs must be at least 1")
+        scope = load_scope(args.list)
+        return run_step(
+            args.step,
+            scope,
+            Path(args.raw),
+            Path(args.datasets),
+            args.jobs,
+            args.base_url,
+            main,
+            args.min_gap,
+        )
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dataset-prep", description="Tick file tools.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -288,6 +355,9 @@ def main(argv: list[str] | None = None) -> int:
     conv.add_argument("--out", required=True, help="output folder (new, or empty)")
     conv.add_argument("--dataset-id", help="default: binance-aggtrades-<first>_<last period>")
     conv.add_argument("--created-at", help="manifest createdAt (default: now, UTC)")
+    conv.add_argument(
+        "--jobs", type=int, default=1, help="symbols converted in parallel (processes); default 1"
+    )
     conv.set_defaults(run=_binance)
 
     dl = sub.add_parser("download", help="download Binance aggTrades archives (plan A), resumable")
@@ -306,6 +376,19 @@ def main(argv: list[str] | None = None) -> int:
     dl.add_argument("--base-url", default=DEFAULT_BASE_URL, help=argparse.SUPPRESS)
     dl.add_argument("--min-gap", type=float, default=1.0, help=argparse.SUPPRESS)
     dl.set_defaults(run=_download)
+
+    fr = sub.add_parser(
+        "first-real",
+        help="the first real dataset (E2a.10): one step of download, convert, check, instruments",
+    )
+    fr.add_argument("step", choices=[*STEPS, "all"], help=f"`all` runs {', '.join(ALL)}")
+    fr.add_argument("--list", default="datasets/first-real.txt", help="the scope file")
+    fr.add_argument("--raw", default="../../data/raw/binance", help="folder of the archives")
+    fr.add_argument("--datasets", default="../../data/datasets", help="folder of the datasets")
+    fr.add_argument("--jobs", type=int, default=4, help="parallel processes (convert, check)")
+    fr.add_argument("--base-url", default=None, help=argparse.SUPPRESS)
+    fr.add_argument("--min-gap", type=float, default=None, help=argparse.SUPPRESS)
+    fr.set_defaults(run=_first_real)
 
     args = parser.parse_args(argv)
     return int(args.run(args))

@@ -150,6 +150,29 @@ def write_dataset(
     Output is deterministic: no gzip timestamp or file name, and a sorted manifest.
     Nothing is overwritten, and a failed write leaves no files behind.
     """
+
+    def one_by_one(root: Path, symbols: list[str]) -> list[list[dict[str, Any]]]:
+        return [_write_symbol(root, s, ticks_by_symbol[s]) for s in symbols]
+
+    return write_dataset_with(
+        path, dataset_id, source, synthetic, seed, list(ticks_by_symbol), one_by_one, created_at
+    )
+
+
+def write_dataset_with(
+    path: str | Path,
+    dataset_id: str,
+    source: str,
+    synthetic: bool,
+    seed: int | None,
+    symbols: list[str],
+    write_symbols: Callable[[Path, list[str]], list[list[dict[str, Any]]]],
+    created_at: str,
+) -> dict[str, Any]:
+    """Like `write_dataset`, but the caller writes the symbol folders: `write_symbols(root,
+    sorted_symbols)` must call `write_symbol_files` for each and return their entries in the
+    same order. This lets a caller write the symbols in parallel processes; the manifest is
+    still written here, once, so the output does not depend on how the work was split."""
     root = Path(path)
     if not isinstance(dataset_id, str) or not dataset_id:
         raise ValueError("dataset_id must be a non-empty string")
@@ -161,9 +184,9 @@ def write_dataset(
         raise ValueError("seed must be an int or None")
     if not _is_rfc3339(created_at):
         raise ValueError(f"created_at must be RFC 3339, got {created_at!r}")
-    if not ticks_by_symbol:
+    if not symbols:
         raise ValueError("a dataset needs at least one symbol")
-    for symbol in ticks_by_symbol:
+    for symbol in symbols:
         if not _SYMBOL.fullmatch(symbol):
             raise ValueError(f"symbol must be upper-case [A-Z0-9]{{2,20}}, got {symbol!r}")
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
@@ -171,14 +194,9 @@ def write_dataset(
 
     made_root = not root.exists()
     root.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
+    ordered = sorted(symbols)
     try:
-        symbols = []
-        for symbol in sorted(ticks_by_symbol):
-            written.append(root / symbol)
-            symbols.append(
-                {"symbol": symbol, "files": _write_symbol(root, symbol, ticks_by_symbol[symbol])}
-            )
+        entries = write_symbols(root, ordered)
         manifest: dict[str, Any] = {
             "formatVersion": "1",
             "datasetId": dataset_id,
@@ -188,7 +206,7 @@ def write_dataset(
             "seed": seed,
             "priceScale": SCALE,
             "qtyScale": SCALE,
-            "symbols": symbols,
+            "symbols": [{"symbol": s, "files": e} for s, e in zip(ordered, entries, strict=True)],
         }
         text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         (root / "manifest.json").write_text(text, encoding="utf-8", newline="\n")
@@ -196,11 +214,16 @@ def write_dataset(
         if made_root:
             shutil.rmtree(root, ignore_errors=True)
         else:
-            for p in written:
-                shutil.rmtree(p, ignore_errors=True)
+            for s in ordered:
+                shutil.rmtree(root / s, ignore_errors=True)
             (root / "manifest.json").unlink(missing_ok=True)
         raise
     return manifest
+
+
+def write_symbol_files(root: Path, symbol: str, ticks: Iterable[Tick]) -> list[dict[str, Any]]:
+    """Write one symbol's day files under `root` and return their manifest entries."""
+    return _write_symbol(root, symbol, ticks)
 
 
 def _write_symbol(root: Path, symbol: str, ticks: Iterable[Tick]) -> list[dict[str, Any]]:
