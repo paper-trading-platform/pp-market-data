@@ -240,3 +240,19 @@ def test_a_bad_list_file_exits_1_with_a_message(
     (tmp_path / "list.txt").write_text("nonsense\n", encoding="utf-8")
     assert step(server, tmp_path, "dry-run") == 1
     assert "error:" in capsys.readouterr().err
+
+
+def test_a_step_says_when_it_finished_and_when_it_failed(
+    server: FakeServer, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    write_list(tmp_path / "list.txt")
+    for sym in ("BTCUSDT", "ETHUSDT"):
+        add_archive(server, sym, "2026-10", month_csv(sym))
+    assert step(server, tmp_path, "download") == 0
+    assert "first-real: step download finished" in capfd.readouterr().err
+    assert step(server, tmp_path, "convert") == 0
+    err = capfd.readouterr().err
+    assert "convert: 2 symbols in 2 processes" in err and "Ctrl-C" in err
+    assert "first-real: step convert finished" in err
+    assert step(server, tmp_path, "convert") == 1  # the folder is there now
+    assert "first-real: step convert failed (exit code 1)" in capfd.readouterr().err

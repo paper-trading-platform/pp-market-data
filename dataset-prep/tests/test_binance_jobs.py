@@ -14,6 +14,11 @@ def tree(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+def warnings_of(err: str) -> list[str]:
+    """The warning lines of stderr: progress lines come from other processes, in any order."""
+    return sorted(ln for ln in err.splitlines() if ln.startswith("warning:"))
+
+
 def make_three(root: Path) -> None:
     make_inputs(root)  # BTCUSDT and ETHUSDT
     with zipfile.ZipFile(root / "BNBUSDT-aggTrades-2026-11-10.zip", "w") as z:
@@ -45,10 +50,10 @@ def test_id_gap_warnings_survive_the_worker_processes(
         line(4, T0 + DAY), encoding="utf-8", newline="\n"
     )
     assert convert(tmp_path / "in", tmp_path / "one", symbols=SYMS) == 0
-    one = capsys.readouterr().err
+    one = warnings_of(capsys.readouterr().err)
     assert convert(tmp_path / "in", tmp_path / "many", "--jobs", "3", symbols=SYMS) == 0
-    many = capsys.readouterr().err
-    assert "ETHUSDT: 1 gaps" in one
+    many = warnings_of(capsys.readouterr().err)
+    assert any("ETHUSDT: 1 gaps" in ln for ln in one)
     assert many == one
 
 

@@ -14,7 +14,8 @@ import json
 import math
 import re
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -39,6 +40,7 @@ from dataset_prep.download import (
 )
 from dataset_prep.firstreal import ALL, STEPS, load_scope, run_step
 from dataset_prep.instruments import build_for_dataset, dumps, load_curated
+from dataset_prep.progress import progress
 from dataset_prep.synth import SynthParams, generate
 from dataset_prep.tickfile import (
     DAY_US,
@@ -89,13 +91,67 @@ def _spans(files: dict[str, list[Path]]) -> str:
 
 
 def _convert_symbol(
-    root: str, symbol: str, files: list[str]
+    symbol: str, root: str, files: list[str], every: float = 10.0
 ) -> tuple[list[dict[str, Any]], Tracker]:
     """One symbol, start to end. Top level and with plain arguments, so a worker process can
-    run it; it returns the manifest entries and the id-gap counts."""
+    run it; it returns the manifest entries and the id-gap counts. It says how far it got every
+    `every` seconds, and a failure carries the symbol's name."""
     tracker = Tracker()
-    ticks = symbol_ticks(symbol, [Path(f) for f in files], tracker)
-    return write_symbol_files(Path(root), symbol, ticks), tracker
+    paths = [Path(f) for f in files]
+    ticks = progress(
+        symbol, symbol_ticks(symbol, paths, tracker), [period_of(p) for p in paths], every
+    )
+    try:
+        return write_symbol_files(Path(root), symbol, ticks), tracker
+    except (ValueError, OSError) as e:
+        raise ValueError(f"{symbol}: {e}") from e
+
+
+def _stop_workers(pool: ProcessPoolExecutor) -> None:
+    """Kill the worker processes now. Leaving the pool normally would wait for each of them to
+    finish what it is doing, which for a conversion can be an hour."""
+    for proc in list(getattr(pool, "_processes", {}).values()):
+        proc.terminate()
+    pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _run_workers(
+    jobs: int,
+    tasks: list[tuple[str, tuple[Any, ...]]],
+    worker: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Run `worker(symbol, *args)` for every task, in `jobs` processes (in this process for 1),
+    and return the results by symbol. The first failure is raised at once: the other workers are
+    stopped, not waited for. Says "k/n symbols finished" as each one ends."""
+    fn = worker if worker is not None else _convert_symbol
+    results: dict[str, Any] = {}
+    n = len(tasks)
+
+    def finished(symbol: str) -> None:
+        print(f"{len(results)}/{n} symbols finished: {symbol}", file=sys.stderr, flush=True)
+
+    if jobs == 1 or n == 1:
+        for symbol, args in tasks:
+            results[symbol] = fn(symbol, *args)
+            finished(symbol)
+        return results
+    pool = ProcessPoolExecutor(max_workers=min(jobs, n))
+    try:
+        futures = {pool.submit(fn, symbol, *args): symbol for symbol, args in tasks}
+        for fut in as_completed(futures):
+            results[futures[fut]] = fut.result()
+            finished(futures[fut])
+    except BrokenProcessPool as e:
+        _stop_workers(pool)
+        raise ValueError(
+            "a worker process died (killed from outside, or out of memory); run again with "
+            "--jobs 1 to see the error"
+        ) from e
+    except BaseException:
+        _stop_workers(pool)
+        raise
+    pool.shutdown()
+    return results
 
 
 def _binance(args: argparse.Namespace) -> int:
@@ -119,31 +175,18 @@ def _binance(args: argparse.Namespace) -> int:
         periods = sorted(period_of(f) for fs in files.values() for f in fs)
         dataset_id = args.dataset_id or f"binance-aggtrades-{periods[0]}_{periods[-1]}"
         created_at = args.created_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if args.jobs < 1:
-            raise ValueError("--jobs must be at least 1")
+        if args.jobs < 1 or args.progress_seconds < 0:
+            raise ValueError("--jobs must be at least 1 and --progress-seconds not negative")
         trackers = {s: Tracker() for s in symbols}
         paths = {s: [str(f) for f in fs] for s, fs in files.items()}
 
         def write_symbols(root: Path, ordered: list[str]) -> list[list[dict[str, Any]]]:
-            if args.jobs == 1 or len(ordered) == 1:
-                results = [_convert_symbol(str(root), s, paths[s]) for s in ordered]
-            else:
-                with ProcessPoolExecutor(max_workers=min(args.jobs, len(ordered))) as pool:
-                    futures = [
-                        pool.submit(_convert_symbol, str(root), s, paths[s]) for s in ordered
-                    ]
-                    try:
-                        results = [f.result() for f in futures]
-                    except BrokenProcessPool as e:
-                        raise ValueError(
-                            "a worker process died; run again with --jobs 1 to see why"
-                        ) from e
-                    finally:
-                        for f in futures:
-                            f.cancel()
-            for s, (_, tr) in zip(ordered, results, strict=True):
-                trackers[s] = tr
-            return [entries for entries, _ in results]
+            done = _run_workers(
+                args.jobs, [(s, (str(root), paths[s], args.progress_seconds)) for s in ordered]
+            )
+            for s in ordered:
+                trackers[s] = done[s][1]
+            return [done[s][0] for s in ordered]
 
         manifest = write_dataset_with(
             args.out,
@@ -155,8 +198,11 @@ def _binance(args: argparse.Namespace) -> int:
             write_symbols,
             created_at,
         )
+    except KeyboardInterrupt:
+        print("interrupted: the partial output was removed", file=sys.stderr)
+        return 130
     except (ValueError, OSError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {e}\nthe partial output was removed; nothing was kept", file=sys.stderr)
         return 1
     for s, tr in trackers.items():
         if tr.gaps:
@@ -284,7 +330,7 @@ def _first_real(args: argparse.Namespace) -> int:
         if args.jobs < 1:
             raise ValueError("--jobs must be at least 1")
         scope = load_scope(args.list)
-        return run_step(
+        code = run_step(
             args.step,
             scope,
             Path(args.raw),
@@ -297,6 +343,11 @@ def _first_real(args: argparse.Namespace) -> int:
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    if code:
+        print(f"first-real: step {args.step} failed (exit code {code})", file=sys.stderr)
+    else:
+        print(f"first-real: step {args.step} finished", file=sys.stderr)
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -355,6 +406,12 @@ def main(argv: list[str] | None = None) -> int:
     conv.add_argument("--out", required=True, help="output folder (new, or empty)")
     conv.add_argument("--dataset-id", help="default: binance-aggtrades-<first>_<last period>")
     conv.add_argument("--created-at", help="manifest createdAt (default: now, UTC)")
+    conv.add_argument(
+        "--progress-seconds",
+        type=float,
+        default=10.0,
+        help="seconds between progress lines on stderr (0: only start and done); default 10",
+    )
     conv.add_argument(
         "--jobs", type=int, default=1, help="symbols converted in parallel (processes); default 1"
     )
