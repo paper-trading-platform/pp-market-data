@@ -1,0 +1,27 @@
+{
+  "formatVersion": "1",
+  "datasetId": "valid-small-decimals",
+  "createdAt": "2026-01-04T00:00:00Z",
+  "source": "synthetic",
+  "synthetic": true,
+  "seed": 20260104,
+  "priceScale": 8,
+  "qtyScale": 8,
+  "symbols": [
+    {
+      "symbol": "BTCUSDT",
+      "files": [
+        {
+          "path": "BTCUSDT/BTCUSDT-2026-01-02.csv.gz",
+          "date": "2026-01-02",
+          "rows": 6,
+          "firstSeq": 1,
+          "lastSeq": 6,
+          "firstTsUs": 1767312000000000,
+          "lastTsUs": 1767312005000000,
+          "sha256": "1ff5b525c5b08be5187f3cba170e818ff6d189d5f38b572ec6408dbc035a3175"
+        }
+      ]
+    }
+  ]
+}

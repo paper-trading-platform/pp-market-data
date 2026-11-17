@@ -1,0 +1,17 @@
+version: "2"
+run:
+  build-tags:
+    - integration
+linters:
+  default: standard
+  enable:
+    - errorlint
+    - gocritic
+    - bodyclose
+    - noctx
+    - unconvert
+    - misspell
+formatters:
+  enable:
+    - gofmt
+    - goimports
