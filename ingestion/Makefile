@@ -13,10 +13,11 @@ test:
 test-memory:
 	go test -run TestConstantMemory -count=1 -v ./internal/reader/
 
-# Reads the valid sample back from the dev stack's SeaweedFS. Needs the stack up and
-# S3_ACCESS_KEY / S3_SECRET_KEY from deploy/compose/.env in the environment (see the test).
+# The integration tests: the sample read from the dev stack's SeaweedFS (needs the S3_ACCESS_KEY and
+# S3_SECRET_KEY of deploy/compose/.env in the environment), and the producer, the DLQ and the replay
+# control against its Kafka (localhost:29092, or KAFKA_BROKERS). The stack must be up.
 test-integration:
-	go test -tags integration -count=1 -v ./internal/reader/
+	go test -tags integration -count=1 -v ./...
 
 build:
 	go build -o bin/ingestion ./cmd/ingestion

@@ -1,0 +1,184 @@
+openapi: 3.1.0
+info:
+  title: Paper-trading platform, shared API components
+  version: 0.3.0
+  description: |
+    Components shared by every HTTP API of the platform (E0.5). Nothing here is an
+    endpoint. The other files reference these definitions with `./common.yaml#/components/...`.
+
+    Conventions (ADR-010, ADR-012):
+    - Money, price and quantity are decimal strings at a fixed scale, never JSON numbers.
+      Price and quantity have 8 decimals, cash has 6 (micro-USD).
+    - Timestamps are RFC 3339 strings in UTC. Tick times are `tsUs`, integer microseconds.
+    - Errors are RFC 9457 problem details (`application/problem+json`), with `type` set to
+      `urn:pptrade:problem:<code>`.
+    - Lists use cursor pagination: `cursor` and `limit` in the query, `{ items, nextCursor }` in the body.
+  license:
+    name: All rights reserved (course project)
+    url: https://github.com/paper-trading-platform/pp-platform
+paths: {}
+components:
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details. Every 4xx and 5xx response of every API uses this shape. Extension members are allowed (RFC 9457); clients ignore members they don't know.
+      additionalProperties: true
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+          description: Stable problem code as a URN, for example `urn:pptrade:problem:insufficient-cash`.
+        title:
+          type: string
+          description: Short, human-readable summary; the same for every occurrence of this type.
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+          description: Explanation of this occurrence. Never contains secrets or another user's data.
+        instance:
+          type: string
+          format: uri-reference
+          description: The request path that produced the problem.
+        traceId:
+          type: string
+          description: The request id the gateway assigned (E12.3), for finding the logs.
+        errors:
+          type: object
+          description: Validation errors, from field name (JSON pointer style, for example `quantity`) to messages.
+          additionalProperties:
+            type: array
+            items:
+              type: string
+      example:
+        type: urn:pptrade:problem:validation
+        title: The request is not valid
+        status: 400
+        detail: One or more fields are invalid.
+        instance: /api/ledger/orders
+        traceId: 7f3c2a9e4b1d4c0e
+        errors:
+          quantity:
+            - must have exactly 8 decimals
+    Price8:
+      type: string
+      description: A price in USD with exactly 8 decimals (ADR-010). At most 11 integer digits, no leading zeros. Values beyond the `long` range at scale 8 are rejected when parsed.
+      pattern: '^(0|[1-9][0-9]{0,10})\.[0-9]{8}$'
+      example: '65432.10987654'
+    SignedPrice8:
+      type: string
+      description: A price difference in USD with exactly 8 decimals; may be negative.
+      pattern: '^-?(0|[1-9][0-9]{0,10})\.[0-9]{8}$'
+      example: '-125.50000000'
+    Qty8:
+      type: string
+      description: A quantity with exactly 8 decimals (ADR-010). At most 11 integer digits, no leading zeros.
+      pattern: '^(0|[1-9][0-9]{0,10})\.[0-9]{8}$'
+      example: '0.12345678'
+    MoneyMicro:
+      type: string
+      description: An amount of cash in USD with exactly 6 decimals (micro-USD, ADR-010); may be negative. At most 13 integer digits, no leading zeros.
+      pattern: '^-?(0|[1-9][0-9]{0,12})\.[0-9]{6}$'
+      example: '100000.000000'
+    PositivePrice8:
+      description: A Price8 greater than zero (limit prices, tick and fill prices).
+      allOf:
+        - $ref: '#/components/schemas/Price8'
+        - not:
+            pattern: '^0\.0{8}$'
+      example: '65432.10987654'
+    PositiveQty8:
+      description: A Qty8 greater than zero (order quantities).
+      allOf:
+        - $ref: '#/components/schemas/Qty8'
+        - not:
+            pattern: '^0\.0{8}$'
+      example: '0.12345678'
+    Uuid:
+      type: string
+      format: uuid
+      example: 3f1e2d4c-5b6a-4978-8a9b-0c1d2e3f4a5b
+    Symbol:
+      type: string
+      pattern: '^[A-Z0-9]{2,20}$'
+      example: BTCUSDT
+    Side:
+      type: string
+      enum: [buy, sell]
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339 timestamp in UTC.
+      example: '2026-01-02T14:30:00Z'
+    TsUs:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Microseconds since the Unix epoch, UTC.
+      example: 1767364200000000
+    NextCursor:
+      type:
+        - string
+        - 'null'
+      description: Opaque cursor for the next page; null on the last page.
+      maxLength: 512
+      example: eyJrIjoiMjAyNi0wMS0wMlQxNDozMDowMFoifQ
+    Permission:
+      type: string
+      description: |
+        A permission an access token can carry in its `perms` claim (ADR-016). Gateway and services
+        check permissions, never role names. Operations that need one list it in their security
+        requirement, for example `bearer: [replay:control]`.
+
+        | Permission | Allows | Granted today by (informational; the mapping lives in auth) |
+        |---|---|---|
+        | `orders:write` | placing and cancelling one's own orders | role `trader` |
+        | `replay:control` | everything under `/api/admin/replay` | role `admin` |
+
+        Reserved, not issued until their WP lands: `users:manage` (ban and unban),
+        `instruments:manage` (disable and enable). No permission grants access to another
+        user's data.
+      enum: [orders:write, replay:control]
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor from the previous page's `nextCursor`. Omit for the first page.
+      schema:
+        type: string
+        maxLength: 512
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access token from `POST /api/auth/login` (15 minutes). The gateway verifies it with the keys at
+        `/.well-known/jwks.json` (E12.2), and so does the owning service (ADR-016, defense in depth).
+        A security requirement such as `bearer: [replay:control]` lists the permissions the operation
+        needs (values of `Permission`); the token carries them in its `perms` claim. `bearer: []`
+        means any valid token, with ownership checked by the service.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: pp_refresh
+      description: Refresh token in a Secure, HttpOnly, SameSite=Strict cookie scoped to `/api/auth`. JavaScript never reads it; it rotates on every refresh (E1.5).
+    internalToken:
+      type: apiKey
+      in: header
+      name: X-Internal-Token
+      description: Shared secret for calls between services (the order engine calling the ledger), read from the environment. Internal endpoints are never routed by the gateway. E6.10 may harden this.

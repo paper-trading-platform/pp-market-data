@@ -1,0 +1,62 @@
+{
+  "formatVersion": "1",
+  "datasetId": "manifest-row-count",
+  "createdAt": "2026-01-04T00:00:00Z",
+  "source": "synthetic",
+  "synthetic": true,
+  "seed": 20260104,
+  "priceScale": 8,
+  "qtyScale": 8,
+  "symbols": [
+    {
+      "symbol": "BTCUSDT",
+      "files": [
+        {
+          "path": "BTCUSDT/BTCUSDT-2026-01-02.csv.gz",
+          "date": "2026-01-02",
+          "rows": 21,
+          "firstSeq": 1,
+          "lastSeq": 20,
+          "firstTsUs": 1767312000000000,
+          "lastTsUs": 1767312019000000,
+          "sha256": "d2b3230862776c49cc2a18a84a97a9b77575d1e9de82aa9a9e8401c56f01ea3f"
+        },
+        {
+          "path": "BTCUSDT/BTCUSDT-2026-01-03.csv.gz",
+          "date": "2026-01-03",
+          "rows": 20,
+          "firstSeq": 21,
+          "lastSeq": 40,
+          "firstTsUs": 1767398400000000,
+          "lastTsUs": 1767398419000000,
+          "sha256": "b252fdc1088cfbe6a14884e5a05167b3e58363bae8c9f4c4bdfef9f34d0d49cb"
+        }
+      ]
+    },
+    {
+      "symbol": "ETHUSDT",
+      "files": [
+        {
+          "path": "ETHUSDT/ETHUSDT-2026-01-02.csv.gz",
+          "date": "2026-01-02",
+          "rows": 20,
+          "firstSeq": 1,
+          "lastSeq": 20,
+          "firstTsUs": 1767312000000000,
+          "lastTsUs": 1767312019000000,
+          "sha256": "3cd06ebbfda192d418f86baaf4036e8c4838ed83366ccc31609aa516f6ed9cc0"
+        },
+        {
+          "path": "ETHUSDT/ETHUSDT-2026-01-03.csv.gz",
+          "date": "2026-01-03",
+          "rows": 20,
+          "firstSeq": 21,
+          "lastSeq": 40,
+          "firstTsUs": 1767398400000000,
+          "lastTsUs": 1767398419000000,
+          "sha256": "cef1d18e3f18cee09a33d066c5d54bf1cd7bac63a7af33e2b951f9e29aa7b52a"
+        }
+      ]
+    }
+  ]
+}

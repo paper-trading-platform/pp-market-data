@@ -1,0 +1,278 @@
+openapi: 3.1.0
+info:
+  title: Replay admin API
+  version: 0.3.0
+  description: |
+    Control of the historical replay (market-data/ingestion, E2.5). Served behind the gateway at
+    `/api/admin/replay`. Every operation needs the permission `replay:control` (ADR-016; granted by
+    the `admin` role, in auth). The gateway answers 403 without it (E12.2), and ingestion checks it too.
+
+    States: `idle` → `running` ⇄ `paused` → `stopped`; `stopped` → `running` starts a new replay.
+    An illegal transition gives 409 with `urn:pptrade:problem:illegal-transition`.
+  license:
+    name: All rights reserved (course project)
+    url: https://github.com/paper-trading-platform/pp-platform
+servers:
+  - url: /api/admin/replay
+    description: Through the gateway; needs the permission replay:control.
+tags:
+  - name: replay
+    description: Start, pause, resume, stop and speed of the replay.
+security:
+  - bearer: [replay:control]
+paths:
+  /status:
+    get:
+      tags: [replay]
+      operationId: getReplayStatus
+      summary: The replay's current state
+      responses:
+        '200':
+          $ref: '#/components/responses/Status'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /start:
+    post:
+      tags: [replay]
+      operationId: startReplay
+      summary: Start replaying a dataset
+      description: Allowed from `idle` and `stopped`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartRequest'
+            example:
+              datasetId: binance-2026-01
+              speed: 10
+      responses:
+        '200':
+          $ref: '#/components/responses/Status'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: No dataset with this id.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './common.yaml#/components/schemas/Problem'
+              example:
+                type: urn:pptrade:problem:dataset-not-found
+                title: No such dataset
+                status: 404
+        '409':
+          $ref: '#/components/responses/IllegalTransition'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pause:
+    post:
+      tags: [replay]
+      operationId: pauseReplay
+      summary: Pause the replay
+      description: Allowed from `running`. Takes effect within one tick interval (E2.2).
+      responses:
+        '200':
+          $ref: '#/components/responses/Status'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/IllegalTransition'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /resume:
+    post:
+      tags: [replay]
+      operationId: resumeReplay
+      summary: Resume a paused replay
+      description: Allowed from `paused`.
+      responses:
+        '200':
+          $ref: '#/components/responses/Status'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/IllegalTransition'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /stop:
+    post:
+      tags: [replay]
+      operationId: stopReplay
+      summary: Stop the replay
+      description: Allowed from `running` and `paused`.
+      responses:
+        '200':
+          $ref: '#/components/responses/Status'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/IllegalTransition'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /speed:
+    post:
+      tags: [replay]
+      operationId: setReplaySpeed
+      summary: Change the replay speed
+      description: Allowed in `running` and `paused`; takes effect within one tick interval (E2.2). In `idle` and `stopped` it gives 409; pass `speed` to `start` instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpeedRequest'
+            example:
+              speed: 100
+      responses:
+        '200':
+          $ref: '#/components/responses/Status'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/IllegalTransition'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearer:
+      $ref: './common.yaml#/components/securitySchemes/bearer'
+  schemas:
+    Speed:
+      type: integer
+      minimum: 1
+      maximum: 100
+      description: Replay speed multiplier (1x to 100x).
+    StartRequest:
+      type: object
+      additionalProperties: false
+      required: [datasetId]
+      properties:
+        datasetId:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{1,63}$'
+          description: The `datasetId` from a tick dataset manifest (E0.2).
+        speed:
+          $ref: '#/components/schemas/Speed'
+          default: 1
+    SpeedRequest:
+      type: object
+      additionalProperties: false
+      required: [speed]
+      properties:
+        speed:
+          $ref: '#/components/schemas/Speed'
+    ReplayStatus:
+      type: object
+      additionalProperties: false
+      required: [state, datasetId, speed, positionTsUs, ticksPublished, startedAt]
+      properties:
+        state:
+          type: string
+          enum: [idle, running, paused, stopped]
+        datasetId:
+          type:
+            - string
+            - 'null'
+        speed:
+          $ref: '#/components/schemas/Speed'
+        positionTsUs:
+          description: Timestamp of the last tick published; null before the first.
+          type:
+            - integer
+            - 'null'
+          format: int64
+        ticksPublished:
+          type: integer
+          format: int64
+          minimum: 0
+        startedAt:
+          oneOf:
+            - $ref: './common.yaml#/components/schemas/Timestamp'
+            - type: 'null'
+  responses:
+    Status:
+      description: The replay state after the call.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReplayStatus'
+          example:
+            state: running
+            datasetId: binance-2026-01
+            speed: 10
+            positionTsUs: 1767364200000000
+            ticksPublished: 18342
+            startedAt: '2026-01-02T14:00:00Z'
+    BadRequest:
+      description: The request is not valid.
+      content:
+        application/problem+json:
+          schema:
+            $ref: './common.yaml#/components/schemas/Problem'
+          example:
+            type: urn:pptrade:problem:validation
+            title: The request is not valid
+            status: 400
+            errors:
+              speed:
+                - must be between 1 and 100
+    Unauthorized:
+      description: The access token is missing, invalid or expired.
+      content:
+        application/problem+json:
+          schema:
+            $ref: './common.yaml#/components/schemas/Problem'
+          example:
+            type: urn:pptrade:problem:unauthorized
+            title: Sign in to continue
+            status: 401
+    Forbidden:
+      description: The token lacks the permission `replay:control`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: './common.yaml#/components/schemas/Problem'
+          example:
+            type: urn:pptrade:problem:forbidden
+            title: Admins only
+            status: 403
+    IllegalTransition:
+      description: The replay can't move to the requested state from its current state.
+      content:
+        application/problem+json:
+          schema:
+            $ref: './common.yaml#/components/schemas/Problem'
+          example:
+            type: urn:pptrade:problem:illegal-transition
+            title: The replay can't do that now
+            status: 409
+            detail: Cannot pause a replay in state idle.
+    InternalError:
+      description: An unexpected error.
+      content:
+        application/problem+json:
+          schema:
+            $ref: './common.yaml#/components/schemas/Problem'
+          example:
+            type: urn:pptrade:problem:internal
+            title: Something went wrong
+            status: 500
