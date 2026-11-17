@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pp-trade.local/contracts/events/schemas/tick.v1.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "type",
+    "version",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "eventId": {
+      "$ref": "https://pp-trade.local/contracts/events/schemas/common.schema.json#/$defs/Uuid"
+    },
+    "type": {
+      "const": "Tick"
+    },
+    "version": {
+      "const": 1
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "symbol",
+        "tsUs",
+        "seq",
+        "price",
+        "qty",
+        "side",
+        "datasetId"
+      ],
+      "properties": {
+        "symbol": {
+          "$ref": "https://pp-trade.local/contracts/events/schemas/common.schema.json#/$defs/Symbol"
+        },
+        "tsUs": {
+          "$ref": "https://pp-trade.local/contracts/events/schemas/common.schema.json#/$defs/TsUs"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "price": {
+          "$ref": "https://pp-trade.local/contracts/events/schemas/common.schema.json#/$defs/Price8"
+        },
+        "qty": {
+          "$ref": "https://pp-trade.local/contracts/events/schemas/common.schema.json#/$defs/Qty8"
+        },
+        "side": {
+          "enum": [
+            "buy",
+            "sell",
+            "unknown"
+          ]
+        },
+        "datasetId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}
