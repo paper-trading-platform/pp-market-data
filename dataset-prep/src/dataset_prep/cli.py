@@ -13,6 +13,7 @@ import argparse
 import json
 import math
 import re
+import shutil
 import sys
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -21,6 +22,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from dataset_prep import resume
 from dataset_prep.adapters.binance import (
     Tracker,
     find_files,
@@ -45,11 +47,13 @@ from dataset_prep.synth import SynthParams, generate
 from dataset_prep.tickfile import (
     DAY_US,
     EPOCH,
+    build_manifest,
+    check_created_at,
     read_manifest,
     total_rows,
     validate_dataset,
     write_dataset,
-    write_dataset_with,
+    write_manifest,
     write_symbol_files,
 )
 
@@ -102,8 +106,12 @@ def _convert_symbol(
         symbol, symbol_ticks(symbol, paths, tracker), [period_of(p) for p in paths], every
     )
     try:
-        return write_symbol_files(Path(root), symbol, ticks), tracker
+        entries = write_symbol_files(Path(root), symbol, ticks)
+        # the marker is what makes the symbol count as finished: written last, and atomically
+        resume.write_marker(Path(root), symbol, resume.fingerprint(paths), entries, tracker)
+        return entries, tracker
     except (ValueError, OSError) as e:
+        shutil.rmtree(Path(root) / symbol, ignore_errors=True)  # no half-written folder stays
         raise ValueError(f"{symbol}: {e}") from e
 
 
@@ -159,6 +167,9 @@ def _binance(args: argparse.Namespace) -> int:
         symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
         if not symbols or len(set(symbols)) != len(symbols):
             raise ValueError("--symbols needs one or more different symbols")
+        for s in symbols:
+            if not re.fullmatch(r"[A-Z0-9]{2,20}", s):
+                raise ValueError(f"{s!r} is not an upper-case symbol such as BTCUSDT")
         files = {s: find_files(args.input_dir, s) for s in symbols}  # all found before any write
         spans = {(period_of(fs[0]), period_of(fs[-1])) for fs in files.values()}
         if len(spans) > 1:
@@ -174,35 +185,65 @@ def _binance(args: argparse.Namespace) -> int:
                 print(f"warning: {s}: no file for {', '.join(gaps)}", file=sys.stderr)
         periods = sorted(period_of(f) for fs in files.values() for f in fs)
         dataset_id = args.dataset_id or f"binance-aggtrades-{periods[0]}_{periods[-1]}"
-        created_at = args.created_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         if args.jobs < 1 or args.progress_seconds < 0:
             raise ValueError("--jobs must be at least 1 and --progress-seconds not negative")
-        trackers = {s: Tracker() for s in symbols}
-        paths = {s: [str(f) for f in fs] for s, fs in files.items()}
-
-        def write_symbols(root: Path, ordered: list[str]) -> list[list[dict[str, Any]]]:
-            done = _run_workers(
-                args.jobs, [(s, (str(root), paths[s], args.progress_seconds)) for s in ordered]
-            )
-            for s in ordered:
-                trackers[s] = done[s][1]
-            return [done[s][0] for s in ordered]
-
-        manifest = write_dataset_with(
-            args.out,
+        out = Path(args.out)
+        if out.exists() and (not out.is_dir() or any(out.iterdir())):
+            raise FileExistsError(f"{out} already exists and is not an empty folder")
+        if args.created_at:
+            check_created_at(args.created_at)  # before anything is written
+        partial = resume.partial_path(out)
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        created_at = resume.begin(
+            partial,
             dataset_id,
-            "binance-aggtrades",
-            False,
-            None,
-            symbols,
-            write_symbols,
-            created_at,
+            args.created_at or resume.stored_created_at(partial) or now,
+            args.fresh,
+            lambda m: print(m, file=sys.stderr),
         )
+        ordered = sorted(symbols)
+        results: dict[str, tuple[list[dict[str, Any]], Tracker]] = {}
+        todo: list[str] = []
+        for s in ordered:
+            kept, why = resume.load(partial, s, resume.fingerprint(files[s]))
+            if kept is not None:
+                results[s] = kept
+                continue
+            if why:
+                print(f"warning: {s}: {why}, converting it again", file=sys.stderr)
+            resume.discard(partial, s)
+            todo.append(s)
+        resume.sweep(partial, ordered)
+        if results:
+            print(
+                f"resuming: {len(results)} of {len(ordered)} symbols already converted in "
+                f"{partial}: {', '.join(sorted(results))}",
+                file=sys.stderr,
+            )
+        try:
+            tasks = [
+                (s, (str(partial), [str(f) for f in files[s]], args.progress_seconds)) for s in todo
+            ]
+            results.update(_run_workers(args.jobs, tasks))
+            manifest = build_manifest(
+                dataset_id,
+                "binance-aggtrades",
+                False,
+                None,
+                ordered,
+                [results[s][0] for s in ordered],
+                created_at,
+            )
+            resume.finish(partial, out, lambda root: write_manifest(root, manifest))
+        except BaseException:
+            resume.sweep(partial, ordered)  # a killed worker's half-written folder
+            raise
+        trackers = {s: results[s][1] for s in ordered}
     except KeyboardInterrupt:
-        print("interrupted: the partial output was removed", file=sys.stderr)
+        print(f"interrupted: {_kept_message(args)}", file=sys.stderr)
         return 130
     except (ValueError, OSError) as e:
-        print(f"error: {e}\nthe partial output was removed; nothing was kept", file=sys.stderr)
+        print(f"error: {e}\n{_kept_message(args)}", file=sys.stderr)
         return 1
     for s, tr in trackers.items():
         if tr.gaps:
@@ -214,6 +255,19 @@ def _binance(args: argparse.Namespace) -> int:
     rows = sum(f["rows"] for s in manifest["symbols"] for f in s["files"])
     print(f"wrote {args.out}: {len(symbols)} symbols, {rows} ticks, {periods[0]} to {periods[-1]}")
     return 0
+
+
+def _kept_message(args: argparse.Namespace) -> str:
+    """What a failed or interrupted conversion left, in words the owner can act on."""
+    partial = resume.partial_path(Path(args.out))
+    symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+    kept = resume.finished(partial, symbols) if partial.exists() else []
+    if not kept:
+        return "nothing was kept"
+    return (
+        f"{len(kept)} of {len(symbols)} symbols are finished and kept in {partial}: run the same "
+        "command again to continue (--fresh starts over)"
+    )
 
 
 def _check(args: argparse.Namespace) -> int:
@@ -406,6 +460,11 @@ def main(argv: list[str] | None = None) -> int:
     conv.add_argument("--out", required=True, help="output folder (new, or empty)")
     conv.add_argument("--dataset-id", help="default: binance-aggtrades-<first>_<last period>")
     conv.add_argument("--created-at", help="manifest createdAt (default: now, UTC)")
+    conv.add_argument(
+        "--fresh",
+        action="store_true",
+        help="throw away a partial conversion (<out>.partial) and start over",
+    )
     conv.add_argument(
         "--progress-seconds",
         type=float,

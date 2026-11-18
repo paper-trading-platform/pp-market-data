@@ -197,19 +197,8 @@ def write_dataset_with(
     ordered = sorted(symbols)
     try:
         entries = write_symbols(root, ordered)
-        manifest: dict[str, Any] = {
-            "formatVersion": "1",
-            "datasetId": dataset_id,
-            "createdAt": created_at,
-            "source": source,
-            "synthetic": synthetic,
-            "seed": seed,
-            "priceScale": SCALE,
-            "qtyScale": SCALE,
-            "symbols": [{"symbol": s, "files": e} for s, e in zip(ordered, entries, strict=True)],
-        }
-        text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
-        (root / "manifest.json").write_text(text, encoding="utf-8", newline="\n")
+        manifest = build_manifest(dataset_id, source, synthetic, seed, ordered, entries, created_at)
+        write_manifest(root, manifest)
     except BaseException:
         if made_root:
             shutil.rmtree(root, ignore_errors=True)
@@ -219,6 +208,42 @@ def write_dataset_with(
             (root / "manifest.json").unlink(missing_ok=True)
         raise
     return manifest
+
+
+def check_created_at(text: str) -> None:
+    """Raise ValueError unless `text` is an RFC 3339 time, as the manifest needs."""
+    if not _is_rfc3339(text):
+        raise ValueError(f"created_at must be RFC 3339, got {text!r}")
+
+
+def build_manifest(
+    dataset_id: str,
+    source: str,
+    synthetic: bool,
+    seed: int | None,
+    ordered_symbols: list[str],
+    entries: list[list[dict[str, Any]]],
+    created_at: str,
+) -> dict[str, Any]:
+    """The manifest of a dataset whose symbols (in sorted order) have these file entries."""
+    return {
+        "formatVersion": "1",
+        "datasetId": dataset_id,
+        "createdAt": created_at,
+        "source": source,
+        "synthetic": synthetic,
+        "seed": seed,
+        "priceScale": SCALE,
+        "qtyScale": SCALE,
+        "symbols": [
+            {"symbol": s, "files": e} for s, e in zip(ordered_symbols, entries, strict=True)
+        ],
+    }
+
+
+def write_manifest(root: Path, manifest: dict[str, Any]) -> None:
+    text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    (root / "manifest.json").write_text(text, encoding="utf-8", newline="\n")
 
 
 def write_symbol_files(root: Path, symbol: str, ticks: Iterable[Tick]) -> list[dict[str, Any]]:

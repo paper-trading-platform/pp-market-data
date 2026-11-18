@@ -174,7 +174,7 @@ def test_progress_seconds_zero_keeps_only_start_and_done(
 
 
 @pytest.mark.parametrize("jobs", ["1", "2"])
-def test_a_failure_names_the_symbol_and_the_file_and_says_the_partial_output_is_gone(
+def test_a_failure_names_the_symbol_and_the_file_and_says_what_was_kept(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], jobs: str
 ) -> None:
     make_inputs(tmp_path / "in")
@@ -198,7 +198,7 @@ def test_a_failure_names_the_symbol_and_the_file_and_says_the_partial_output_is_
     err = capfd.readouterr().err
     assert code == 1
     assert "error: ETHUSDT:" in err and "ETHUSDT-aggTrades-2026-11-11.csv" in err
-    assert "partial output was removed" in err
+    assert "nothing was kept" in err or "run the same command again" in err
     assert not (tmp_path / "out").exists()
 
 

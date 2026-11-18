@@ -102,7 +102,8 @@ def run_step(
         print(
             f"convert: {len(scope.symbols)} symbols in {jobs} processes, {raw} into {out}. "
             "Progress lines follow (about every 10 s); it takes an hour or more. "
-            "Ctrl-C stops it and removes the partial output.",
+            "If it stops (Ctrl-C, an error), the symbols that finished are kept: "
+            "run the same command again.",
             file=sys.stderr,
             flush=True,
         )
