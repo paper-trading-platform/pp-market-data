@@ -394,3 +394,51 @@ def test_an_unreadable_run_record_is_cleared_and_says_so(
     assert _finish_run(src, out, good_eth) == 0
     err = capfd.readouterr().err
     assert "no readable run record" in err and "clearing it" in err
+
+
+def _with_repeats(src: Path) -> None:
+    """BNBUSDT's second day repeats its first two rows after the third (identical rows)."""
+    (src / "BNBUSDT-aggTrades-2026-11-11.csv").write_text(
+        line(3, T0 + DAY)
+        + line(4, T0 + DAY + 1)
+        + line(3, T0 + DAY)
+        + line(4, T0 + DAY + 1)
+        + line(5, T0 + DAY + 2),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def test_a_file_with_repeated_rows_converts_to_the_same_bytes_as_the_clean_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clean_in, dup_in = tmp_path / "clean", tmp_path / "dup"
+    for d in (clean_in, dup_in):
+        make_three(d)
+    (clean_in / "BNBUSDT-aggTrades-2026-11-11.csv").write_text(
+        line(3, T0 + DAY) + line(4, T0 + DAY + 1) + line(5, T0 + DAY + 2),
+        encoding="utf-8",
+        newline="\n",
+    )
+    _with_repeats(dup_in)
+    assert run(clean_in, tmp_path / "clean-out") == 0
+    capsys.readouterr()
+    assert run(dup_in, tmp_path / "dup-out") == 0
+    err = capsys.readouterr().err
+    assert "warning: BNBUSDT: 2 duplicate rows dropped" in err
+    assert tree(tmp_path / "dup-out") == tree(tmp_path / "clean-out")
+
+
+def test_the_duplicate_warning_survives_a_resume(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    src, out = tmp_path / "in", tmp_path / "out"
+    make_three(src)
+    _with_repeats(src)
+    good_eth = break_eth(src)
+    assert run(src, out) == 1
+    capfd.readouterr()
+    assert _finish_run(src, out, good_eth) == 0
+    err = capfd.readouterr().err
+    assert "[BNBUSDT] start" not in err  # kept
+    assert "warning: BNBUSDT: 2 duplicate rows dropped" in err

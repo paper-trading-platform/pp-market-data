@@ -99,8 +99,8 @@ def test_non_ascii_digits_are_refused_with_the_line() -> None:
 # ------------------------------------------------------------ ids and time
 
 
-def test_aggregate_ids_that_repeat_or_go_back_are_refused() -> None:
-    for rows in ([row(5), row(5)], [row(5), row(4)]):
+def test_aggregate_ids_that_go_back_or_repeat_with_other_content_are_refused() -> None:
+    for rows in ([row(5), row(4)], [row(5), row(5, price="999.00000000")]):
         with pytest.raises(AdapterError, match=r"f\.csv:2.*aggregate trade id"):
             list(row_ticks("BTCUSDT", rows, "f.csv", 1, Tracker()))
 

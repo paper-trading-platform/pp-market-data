@@ -299,3 +299,74 @@ def test_real_sample_converts_all_500_rows_in_order() -> None:
 def test_gzip_helper_still_roundtrips() -> None:
     assert gzip.decompress(gzip.compress(b"x")) == b"x"
     assert json.loads(io.StringIO("{}").read()) == {}
+
+
+# ------------------------------------------------------------ exact repeats (real file)
+
+
+def _rows(ids: list[int], base_ts: int = US) -> list[list[str]]:
+    return [row(i, ts=base_ts + n) for n, i in enumerate(ids)]
+
+
+def test_an_exact_repeat_of_earlier_rows_is_dropped_and_counted() -> None:
+    clean = _rows([1, 2, 3, 4, 5, 6])
+    # ids 2 and 3 come again, identical, after 4: as the real file does with blocks of 1000
+    with_repeat = [clean[0], clean[1], clean[2], clean[3], clean[1], clean[2], clean[4], clean[5]]
+    tr = Tracker()
+    got = list(row_ticks("BTCUSDT", with_repeat, "f.csv", 1, tr))
+    want = list(row_ticks("BTCUSDT", clean, "f.csv", 1))
+    assert got == want  # the same ticks, the same seq: nothing renumbered, nothing lost
+    assert tr.duplicates == 2
+    assert tr.dup_examples and "f.csv:5" in tr.dup_examples[0]
+    assert tr.gaps == 0
+
+
+def test_a_block_repeated_twice_and_a_repeat_across_files_are_dropped() -> None:
+    clean = _rows(list(range(1, 21)))
+    tr = Tracker()
+    first = clean[:12] + clean[5:12] + clean[5:12]  # ids 6..12 twice more, in one file
+    second = clean[8:12] + clean[12:]  # ids 9..12 again at the start of the next file
+    got = list(row_ticks("BTCUSDT", first, "a.csv", 1, tr))
+    got += list(row_ticks("BTCUSDT", second, "b.csv", len(got) + 1, tr))
+    assert [t.seq for t in got] == list(range(1, 21))
+    assert len({t.ts_us for t in got}) == 20  # twenty different trades, none twice
+    assert tr.duplicates == 14 + 4
+
+
+def test_a_repeated_id_with_different_content_is_still_an_error() -> None:
+    rows = _rows([1, 2, 3, 4])
+    changed = row(2, price="999.00000000", ts=US + 1)
+    with pytest.raises(AdapterError, match="not an exact repeat"):
+        list(row_ticks("BTCUSDT", [*rows, changed], "f.csv", 1, Tracker()))
+
+
+def test_a_repeat_from_further_back_than_the_window_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("dataset_prep.adapters.binance.DUP_WINDOW", 3)
+    rows = _rows(list(range(1, 11)))
+    with pytest.raises(AdapterError, match="not an exact repeat of a recent trade"):
+        list(
+            row_ticks("BTCUSDT", [*rows, rows[1]], "f.csv", 1, Tracker())
+        )  # id 2 after id 10: 8 rows back
+
+
+def test_ids_that_go_back_without_being_a_repeat_are_still_refused() -> None:
+    rows = _rows([5, 6, 7])
+    with pytest.raises(AdapterError, match="not an exact repeat"):
+        list(row_ticks("BTCUSDT", [*rows, row(3, ts=US + 9)], "f.csv", 1, Tracker()))
+
+
+def test_repeats_do_not_disturb_the_gap_count_or_the_time_check() -> None:
+    rows = _rows([1, 2, 3, 7, 8])  # ids 4 to 6 are missing: one gap of 3
+    tr = Tracker()
+    got = list(row_ticks("BTCUSDT", [*rows, rows[3], rows[4]], "f.csv", 1, tr))
+    assert len(got) == 5 and tr.gaps == 1 and tr.missing == 3 and tr.duplicates == 2
+
+
+def test_the_window_stays_small() -> None:
+    tr = Tracker()
+    rows = _rows(list(range(1, 400_001)))
+    for _ in row_ticks("BTCUSDT", rows, "f.csv", 1, tr):
+        pass
+    assert len(tr.recent) <= 200_000  # a bounded memory, whatever the length of the file

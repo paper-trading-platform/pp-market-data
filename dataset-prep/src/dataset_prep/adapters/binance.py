@@ -26,6 +26,7 @@ import io
 import re
 import zipfile
 import zlib
+from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -48,6 +49,7 @@ _READ_ERRORS = (
     RuntimeError,
 )
 MAX_EXAMPLES = 5
+DUP_WINDOW = 200_000  # how many recent trades are remembered, to recognise an exact repeat
 
 
 class AdapterError(ValueError):
@@ -65,6 +67,13 @@ class Tracker:
     gaps: int = 0
     missing: int = 0
     examples: list[str] = field(default_factory=list)
+    # Exact repeats of earlier rows (the real BTCUSDT 2026-02 file repeats blocks of 1000 rows
+    # two or three times): dropped and counted. To tell a repeat from corruption, the last
+    # DUP_WINDOW rows are remembered (id to a hash of the whole row).
+    duplicates: int = 0
+    dup_examples: list[str] = field(default_factory=list)
+    recent: dict[int, int] = field(default_factory=dict, repr=False, compare=False)
+    recent_order: deque[int] = field(default_factory=deque, repr=False, compare=False)
 
 
 def _number(text: str) -> bool:
@@ -108,6 +117,7 @@ def row_ticks(
     seq = first_seq
     unit: tuple[int, int, int] | None = None
     produced = False
+    file_repeats = 0
     for n, r in enumerate(rows, 1):
         if n == 1 and _is_header(r):
             continue
@@ -128,11 +138,19 @@ def row_ticks(
             raise AdapterError(
                 f"{where}: timestamp {raw_ts} is not in the unit of this file's first row"
             )
+        row_key = hash(tuple(r))
         if tr.prev_id is not None:
             if agg_id <= tr.prev_id:
+                if tr.recent.get(agg_id) == row_key:  # the same row again: nothing new in it
+                    tr.duplicates += 1
+                    file_repeats += 1
+                    if len(tr.dup_examples) < MAX_EXAMPLES:
+                        tr.dup_examples.append(f"{where}: id {agg_id} again, identical")
+                    continue
                 raise AdapterError(
-                    f"{where}: aggregate trade id {agg_id} after {tr.prev_id} "
-                    "(a repeat, an overlap or disorder)"
+                    f"{where}: aggregate trade id {agg_id} after {tr.prev_id}: not an exact repeat "
+                    "of a recent trade (a repeat with different content, an overlap from further "
+                    f"back than the last {DUP_WINDOW} rows, or disorder)"
                 )
             if agg_id != tr.prev_id + 1:
                 tr.gaps += 1
@@ -140,6 +158,10 @@ def row_ticks(
                 if len(tr.examples) < MAX_EXAMPLES:
                     tr.examples.append(f"{where}: ids {tr.prev_id + 1} to {agg_id - 1} are missing")
         tr.prev_id = agg_id
+        tr.recent[agg_id] = row_key
+        tr.recent_order.append(agg_id)
+        if len(tr.recent_order) > DUP_WINDOW:
+            tr.recent.pop(tr.recent_order.popleft(), None)
         ts_us = raw_ts * unit[2]
         if tr.prev_ts is not None and ts_us < tr.prev_ts:
             raise AdapterError(f"{where}: ts_us goes back ({ts_us} after {tr.prev_ts})")
@@ -165,6 +187,11 @@ def row_ticks(
         yield tick
         seq += 1
     if not produced:
+        if file_repeats:
+            raise AdapterError(
+                f"{label}: every row ({file_repeats}) is an exact repeat of an earlier row: "
+                "a file that was downloaded or named twice?"
+            )
         raise AdapterError(f"{label}: no trade rows in this file")
 
 

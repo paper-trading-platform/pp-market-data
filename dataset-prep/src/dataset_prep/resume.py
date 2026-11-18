@@ -156,6 +156,8 @@ def write_marker(
             "gaps": tracker.gaps,
             "missing": tracker.missing,
             "examples": tracker.examples,
+            "duplicates": tracker.duplicates,
+            "dupExamples": tracker.dup_examples,
         },
     )
 
@@ -186,7 +188,7 @@ def load(
     try:
         doc = _read_json(path)
         entries, sizes, stored_fp = doc["entries"], doc["sizes"], doc["fingerprint"]
-        examples = doc["examples"]
+        examples, dup_examples = doc["examples"], doc["dupExamples"]
         if (
             not isinstance(entries, list)
             or not entries
@@ -194,12 +196,21 @@ def load(
             or not isinstance(stored_fp, str)
             or not isinstance(examples, list)
             or not all(isinstance(x, str) for x in examples)
+            or not isinstance(dup_examples, list)
+            or not all(isinstance(x, str) for x in dup_examples)
+            or type(doc["duplicates"]) is not int
             or type(doc["gaps"]) is not int
             or type(doc["missing"]) is not int
             or not all(_valid_entry(symbol, e) for e in entries)
         ):
             raise ValueError("malformed")
-        tracker = Tracker(gaps=doc["gaps"], missing=doc["missing"], examples=list(examples))
+        tracker = Tracker(
+            gaps=doc["gaps"],
+            missing=doc["missing"],
+            examples=list(examples),
+            duplicates=doc["duplicates"],
+            dup_examples=list(dup_examples),
+        )
     except (OSError, ValueError, KeyError, TypeError):
         return None, "its marker is damaged"
     if stored_fp != fp:

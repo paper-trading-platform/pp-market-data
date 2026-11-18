@@ -252,6 +252,14 @@ def _binance(args: argparse.Namespace) -> int:
                 f"missing from the files; first: {'; '.join(tr.examples)}",
                 file=sys.stderr,
             )
+    for s, tr in trackers.items():
+        if tr.duplicates:
+            print(
+                f"warning: {s}: {tr.duplicates} duplicate rows dropped (identical repeats of "
+                f"trades already seen, as the downloaded file has them); first: "
+                f"{'; '.join(tr.dup_examples)}",
+                file=sys.stderr,
+            )
     rows = sum(f["rows"] for s in manifest["symbols"] for f in s["files"])
     print(f"wrote {args.out}: {len(symbols)} symbols, {rows} ticks, {periods[0]} to {periods[-1]}")
     return 0

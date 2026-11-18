@@ -159,7 +159,8 @@ def test_time_going_back_across_files_is_reported(
         tmp_path / "in" / "BTCUSDT-aggTrades-2026-11-12.zip",
     )
     assert convert(tmp_path / "in", tmp_path / "out", symbols="BTCUSDT") == 1
-    assert "aggregate trade id" in capsys.readouterr().err
+    # a file that repeats an earlier one is all exact repeats: refused, with the reason
+    assert "is an exact repeat of an earlier row" in capsys.readouterr().err
 
 
 def test_missing_days_are_warned_about_not_failed(
