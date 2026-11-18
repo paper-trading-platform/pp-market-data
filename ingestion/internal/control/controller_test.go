@@ -22,6 +22,7 @@ type fakeSession struct {
 	runErr   error
 	flushed  atomic.Bool
 	speedErr error
+	stats    SessionStats
 }
 
 func newFake() *fakeSession { return &fakeSession{finish: make(chan struct{})} }
@@ -45,6 +46,11 @@ func (f *fakeSession) SetSpeed(s int) error {
 	}
 	f.speed = s
 	return nil
+}
+func (f *fakeSession) Stats() SessionStats {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stats
 }
 func (f *fakeSession) Position() (int64, int64) {
 	f.mu.Lock()
@@ -324,6 +330,7 @@ func (s *stuckSession) Pause()                    {}
 func (s *stuckSession) Resume()                   {}
 func (s *stuckSession) SetSpeed(int) error        { return nil }
 func (s *stuckSession) Position() (int64, int64)  { return 0, 0 }
+func (s *stuckSession) Stats() SessionStats       { return SessionStats{} }
 
 func TestWhenTheDatasetEndsTheStateIsStoppedAndThePositionIsKept(t *testing.T) {
 	c, f := inState(t, Running)

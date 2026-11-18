@@ -24,6 +24,9 @@ func TestDefaultsWithAFolderOfDatasets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.MetricsAddr != "0.0.0.0:9101" {
+		t.Fatalf("metrics addr %q", c.MetricsAddr)
+	}
 	if c.ListenAddr != "127.0.0.1:8081" || c.DatasetsDir != "/datasets" || c.S3 != nil || c.AutostartDataset != "" || c.AutostartSpeed != 1 || c.DLQTopic != "ticks.dlq" {
 		t.Fatalf("%+v", c)
 	}
@@ -114,5 +117,20 @@ func TestFromEnvReadsTheProcessEnvironment(t *testing.T) {
 	c, err := FromEnv()
 	if err != nil || c.DatasetsDir != "/from-env" {
 		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestMetricsAddressIsCheckedAndMustDifferFromTheControlAddress(t *testing.T) {
+	clearKafka(t)
+	c, err := fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "METRICS_LISTEN_ADDR": "127.0.0.1:9999"}))
+	if err != nil || c.MetricsAddr != "127.0.0.1:9999" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "METRICS_LISTEN_ADDR": "9101"})); err == nil {
+		t.Fatal("a port without a host accepted")
+	}
+	_, err = fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "METRICS_LISTEN_ADDR": "127.0.0.1:8081"}))
+	if err == nil || !strings.Contains(err.Error(), "must differ") {
+		t.Fatalf("got %v", err)
 	}
 }

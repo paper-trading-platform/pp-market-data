@@ -119,6 +119,10 @@ func (s *session) SetSpeed(speed int) error {
 	return nil
 }
 
+func (s *session) Stats() SessionStats {
+	return SessionStats{Published: s.ticks.Stats().Published, DLQ: s.pipe.Stats().DLQ, QueueDepth: s.ticks.Stats().QueueDepth}
+}
+
 func (s *session) Position() (int64, int64) {
 	p := s.sched.Position()
 	return p.LastTsUs, p.Emitted

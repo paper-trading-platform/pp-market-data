@@ -266,6 +266,7 @@ func (p panicky) Pause()                    { p.boom() }
 func (p panicky) Resume()                   { p.boom() }
 func (p panicky) SetSpeed(int) error        { p.boom(); return nil }
 func (p panicky) Position() (int64, int64)  { p.boom(); return 0, 0 }
+func (p panicky) Stats() SessionStats       { return SessionStats{} }
 func (p panicky) boom() {
 	if *p.armed {
 		panic("boom")

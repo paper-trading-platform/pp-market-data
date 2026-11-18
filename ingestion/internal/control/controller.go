@@ -42,7 +42,19 @@ type Session interface {
 	SetSpeed(speed int) error
 	// Position is the dataset time of the last tick emitted (0 before the first) and the count.
 	Position() (tsUs int64, ticks int64)
+	// Stats are the counters of this session; they stay readable after Run has returned.
+	Stats() SessionStats
 }
+
+// SessionStats are the counters of one session.
+type SessionStats struct {
+	Published  uint64            // ticks acknowledged by the broker
+	DLQ        map[string]uint64 // messages handed to the dead-letter producer, by reason code
+	QueueDepth int               // records handed to the ticks producer and not yet acknowledged
+}
+
+// Totals are the counters over every replay since the process started: they never go down.
+type Totals = SessionStats
 
 // Factory builds a session for a dataset at a speed. It returns ErrDatasetNotFound for a dataset
 // that does not exist. ctx is the life of the replay (cancelled by Stop), not of the request.
@@ -102,6 +114,8 @@ type Controller struct {
 	cancel   context.CancelFunc
 	done     chan struct{} // closed when the goroutine of the current (or last) session has ended
 	starting bool          // a Start is in its factory call
+	finished SessionStats  // the counters of the sessions that ended, added up
+	folded   uint64        // the gen of the last session whose counters are in finished
 	gen      uint64
 }
 
@@ -205,6 +219,7 @@ func (c *Controller) run(gen uint64, ctx context.Context, sess Session, done cha
 			c.state = Stopped // the dataset ended, or the replay failed
 			c.cancel()
 		}
+		c.fold(gen, sess)
 		close(done) // before the unlock: nobody sees "stopped" with a replay still marked as running
 		c.mu.Unlock()
 		switch {
@@ -217,6 +232,52 @@ func (c *Controller) run(gen uint64, ctx context.Context, sess Session, done cha
 		}
 	}()
 	err = sess.Run(ctx)
+}
+
+// fold adds the counters of a session that has ended to the totals. The caller holds c.mu.
+func (c *Controller) fold(gen uint64, sess Session) {
+	st := sess.Stats()
+	c.finished.Published += st.Published
+	if c.finished.DLQ == nil {
+		c.finished.DLQ = map[string]uint64{}
+	}
+	for reason, n := range st.DLQ {
+		c.finished.DLQ[reason] += n
+	}
+	c.folded = gen
+}
+
+// Totals returns the counters over every replay since the process started (the ones that ended
+// and the one that runs), and the queue depth of the one that runs. A counter never goes down: a
+// session is counted once, either as running or as finished, never as both and never as neither.
+func (c *Controller) Totals() Totals {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.totalsLocked()
+}
+
+// Snapshot returns the status and the totals under one lock, so that they belong together: a
+// scrape never shows a new state with the counters of the old session.
+func (c *Controller) Snapshot() (Status, Totals) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.statusLocked(), c.totalsLocked()
+}
+
+func (c *Controller) totalsLocked() Totals {
+	t := Totals{Published: c.finished.Published, DLQ: map[string]uint64{}}
+	for reason, n := range c.finished.DLQ {
+		t.DLQ[reason] = n
+	}
+	if c.sess != nil && c.folded != c.gen {
+		st := c.sess.Stats()
+		t.Published += st.Published
+		t.QueueDepth = st.QueueDepth
+		for reason, n := range st.DLQ {
+			t.DLQ[reason] += n
+		}
+	}
+	return t
 }
 
 // errFlush marks an error of the flush at the end of a replay, so that a stop that lost queued

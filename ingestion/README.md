@@ -85,4 +85,26 @@ A replay of a dataset **older than one already replayed** does not move the late
 
 Stopping a replay (or shutting the service down) cancels it, flushes what was queued to Kafka (up to 10 seconds) and closes the producers.
 
-Health and metrics (`/healthz`, `/metrics`) and the Docker image are E2.6; the compose wiring is E0.15.
+## Health, metrics and the image (E2.6)
+
+`METRICS_LISTEN_ADDR` (default `0.0.0.0:9101`) serves two routes, with no authentication and nothing secret in them:
+
+- `GET /healthz`: `200` when the process is up **and Kafka answers** (a cached metadata ping, at most one every 5 s, 3 s timeout), `503` when it does not. The JSON body says which (`{"status":"ok","kafka":{"reachable":true},"replay":{"state":"running","datasetId":"..."}}`); the replay state is shown but does not change the status (an idle service is healthy).
+- `GET /metrics` (Prometheus text): `ingestion_ticks_published_total` (acknowledged by Kafka), `ingestion_ticks_dlq_total{reason}`, `ingestion_producer_queue_depth` (in flight), `ingestion_replay_position_ts_us` (absent before the first tick), `ingestion_replay_state{state}` (1 for the current state), `ingestion_replay_speed`. The counters add up over every replay since the process started and never go down. **Ticks per second** is a query: `rate(ingestion_ticks_published_total[1m])`.
+
+The image (`Dockerfile`, multi-stage, static binary, Alpine, user `10001`, no secrets) is built from this folder, with the first line from the umbrella root if you prefer `make`:
+
+```bash
+docker build -t pp/ingestion:dev market-data/ingestion
+docker run --rm --entrypoint id pp/ingestion:dev        # uid=10001(app), not 0
+```
+
+The image sets `CONTROL_LISTEN_ADDR=0.0.0.0:8081` and `METRICS_LISTEN_ADDR=0.0.0.0:9101` (inside a container the APIs must listen on every interface; **the control API has no authentication in Layer 1, so publish its port to the internal network only**). Its `HEALTHCHECK` runs `ingestion healthcheck`, which asks `/healthz` and exits 0 or 1 (the image has no `curl`). Run it against the dev stack (E0.4), on the compose network (`docker network ls` shows its name; for the project directory `compose` it is `compose_default`), with the stack's `kafka:9092`:
+
+```bash
+docker run --rm --name ingestion --network compose_default   -e KAFKA_BROKERS=kafka:9092 -e DATASETS_DIR=/datasets -v "$PWD/data/datasets:/datasets:ro"   -p 127.0.0.1:9101:9101 pp/ingestion:dev
+curl -s localhost:9101/healthz          # 200
+docker inspect --format '{{.State.Health.Status}}' ingestion      # healthy, after a few seconds
+```
+
+E0.15 wires this image into the compose app profile (the `ticks` topic and `ticks.dlq` already exist there; `DATASETS_DIR` is the mounted datasets folder, and `REPLAY_AUTOSTART_DATASET` starts a replay at boot).

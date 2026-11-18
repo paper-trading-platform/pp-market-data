@@ -17,6 +17,7 @@ import (
 
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/config"
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/control"
+	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/ops"
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/publish"
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/reader"
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/replay"
@@ -29,6 +30,9 @@ func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
 		fmt.Println("ingestion", version)
 		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
@@ -92,13 +96,51 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("replay control API listening", "addr", l.Addr().String())
 
-	if err := control.Autostart(ctx, ctl, cfg.AutostartDataset, cfg.AutostartSpeed); err != nil {
-		stop()
+	pinger, err := ops.NewKafkaPinger(cfg.Kafka.Brokers)
+	if err != nil {
 		_ = l.Close()
 		return err
 	}
-	if err := control.Serve(ctx, srv, l, ctl, 20*time.Second); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	defer pinger.Close()
+	ml, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.MetricsAddr)
+	if err != nil {
+		_ = l.Close()
+		return fmt.Errorf("metrics: %w", err)
+	}
+	opsSrv := &http.Server{
+		Handler:           ops.Handler(ctl, ops.NewCachedPinger(pinger, 5*time.Second, 3*time.Second), log),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	opsDone := make(chan error, 1)
+	go func() {
+		err := opsSrv.Serve(ml)
+		opsDone <- err
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("the health and metrics server failed; stopping, so that nothing runs without them", "error", err.Error())
+			stop() // a service without /healthz would be reported unhealthy for ever: end it
+		}
+	}()
+	log.Info("health and metrics listening", "addr", ml.Addr().String())
+
+	if err := control.Autostart(ctx, ctl, cfg.AutostartDataset, cfg.AutostartSpeed); err != nil {
+		stop()
+		_ = l.Close()
+		_ = opsSrv.Close()
 		return err
+	}
+	serveErr := control.Serve(ctx, srv, l, ctl, 20*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = opsSrv.Shutdown(sctx)
+	opsErr := <-opsDone
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		return serveErr
+	}
+	if opsErr != nil && !errors.Is(opsErr, http.ErrServerClosed) {
+		return fmt.Errorf("health and metrics server: %w", opsErr)
 	}
 	log.Info("ingestion stopped cleanly")
 	return nil
@@ -110,4 +152,18 @@ func datasetSource(cfg config.Config) (reader.Source, error) {
 	}
 	return reader.NewS3Source(reader.S3Config{Endpoint: cfg.S3.Endpoint, Bucket: cfg.S3.Bucket, Prefix: cfg.S3.Prefix,
 		AccessKey: cfg.S3.AccessKey, SecretKey: cfg.S3.SecretKey, UseSSL: cfg.S3.UseSSL})
+}
+
+// healthcheck is the container's HEALTHCHECK: the image has no shell, wget or curl, so the binary
+// asks its own /healthz. It exits 0 when that answers 200 and 1 otherwise.
+func healthcheck() int {
+	addr := os.Getenv("METRICS_LISTEN_ADDR")
+	if addr == "" {
+		addr = "0.0.0.0:9101"
+	}
+	if err := ops.Check(context.Background(), addr); err != nil {
+		fmt.Fprintln(os.Stderr, "unhealthy:", err)
+		return 1
+	}
+	return 0
 }

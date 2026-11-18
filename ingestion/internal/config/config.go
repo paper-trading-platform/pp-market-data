@@ -29,6 +29,7 @@ type S3 struct {
 // Config of the ingestion service.
 type Config struct {
 	ListenAddr       string // CONTROL_LISTEN_ADDR, default 127.0.0.1:8081
+	MetricsAddr      string // METRICS_LISTEN_ADDR, default 0.0.0.0:9101: /healthz and /metrics
 	DatasetsDir      string // DATASETS_DIR: datasets are folders in here
 	S3               *S3    // DATASETS_S3_*: or in this bucket (exactly one of the two)
 	AutostartDataset string // REPLAY_AUTOSTART_DATASET: replay this dataset at boot
@@ -45,12 +46,22 @@ func fromLookup(lookup func(string) (string, bool)) (Config, error) {
 	var problems []string
 	bad := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
-	c := Config{ListenAddr: "127.0.0.1:8081", AutostartSpeed: 1, DLQTopic: "ticks.dlq"}
+	c := Config{ListenAddr: "127.0.0.1:8081", MetricsAddr: "0.0.0.0:9101", AutostartSpeed: 1, DLQTopic: "ticks.dlq"}
 	if v := get("CONTROL_LISTEN_ADDR"); v != "" {
 		c.ListenAddr = v
 	}
 	if !strings.Contains(c.ListenAddr, ":") {
 		bad("CONTROL_LISTEN_ADDR must be host:port, got %q", c.ListenAddr)
+	}
+
+	if v := get("METRICS_LISTEN_ADDR"); v != "" {
+		c.MetricsAddr = v
+	}
+	if !strings.Contains(c.MetricsAddr, ":") {
+		bad("METRICS_LISTEN_ADDR must be host:port, got %q", c.MetricsAddr)
+	}
+	if c.MetricsAddr == c.ListenAddr {
+		bad("METRICS_LISTEN_ADDR and CONTROL_LISTEN_ADDR must differ, both are %q", c.ListenAddr)
 	}
 
 	c.DatasetsDir = get("DATASETS_DIR")
@@ -111,6 +122,7 @@ func fromLookup(lookup func(string) (string, bool)) (Config, error) {
 func (c Config) LogValue() slog.Value {
 	attrs := []slog.Attr{
 		slog.String("listenAddr", c.ListenAddr),
+		slog.String("metricsAddr", c.MetricsAddr),
 		slog.String("datasetsDir", c.DatasetsDir),
 		slog.String("autostartDataset", c.AutostartDataset),
 		slog.Int("autostartSpeed", c.AutostartSpeed),
