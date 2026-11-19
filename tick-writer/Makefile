@@ -1,8 +1,18 @@
-# Stub targets from the initial setup (E0.1). The folder's first WP replaces them with real ones.
-.PHONY: test lint
+.PHONY: test lint build
 
+# Pinned so a lint run gives the same answer everywhere. golangci-lint is a GPL-3.0 dev tool,
+# run as a separate program and never linked into our code (docs/agent/conventions/go.md).
+GOLANGCI_LINT_VERSION ?= v2.15.0
+
+# The gate. The database tests start a throwaway TimescaleDB container with the Docker CLI (the
+# image of the dev stack), so Docker must be running; `go test -short ./...` skips them.
 test:
-	@echo "market-data/tick-writer: no tests yet"
+	go test -race -count=1 ./...
+
+build:
+	go build -o bin/tick-writer ./cmd/tick-writer
 
 lint:
-	@echo "market-data/tick-writer: no linters yet"
+	@test -z "$$(gofmt -l .)" || { echo "gofmt needed on:"; gofmt -l .; exit 1; }
+	go vet ./...
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run
