@@ -1,7 +1,13 @@
 # tick-writer
 
-Owns the `ticks` database: the table, the published bar views, and their migrations (E3.1). The
-consumer that fills it is E3.2 and E3.3; this folder does not read Kafka yet.
+Owns the `ticks` database: the table, the published bar views, and their migrations (E3.1), and the
+Kafka consumer harness that will fill it (E3.2). The handlers that store ticks (E3.3, E3.4) are not
+built yet, so `tick-writer run` refuses to start: a consumer with no handler would commit offsets
+for ticks it never stored.
+
+One binary, three commands: `migrate`, `run` and `healthcheck`. The image `pp/tick-writer:dev`
+(`docker build -t pp/tick-writer:dev .`) has the same three: `docker run --rm -e TICKS_DB_URL=...
+pp/tick-writer:dev migrate`; `run` is its default command. It runs as uid 10001.
 
 ## Run the migrations
 
@@ -103,3 +109,61 @@ changed. Compression segments by `symbol` and orders by
 (`timescale/timescaledb:2.17.2-pg17`, the image of the dev stack), started with the Docker CLI:
 Docker must be running. `go test -short ./...` skips them. Credentials are made up per run.
 `make lint` runs gofmt, vet and golangci-lint.
+
+## The consumer harness (E3.2): `internal/consume`
+
+- **Client:** franz-go (BSD-3), cooperative-sticky rebalancing, auto-commit off.
+- **Handlers:** a `Handler` takes a batch of decoded ticks (`Handle(ctx, []Tick) error`). Every
+  registered handler is called for each batch, and the batch's offsets are committed (the highest
+  offset of each partition, synchronously) **only after all of them returned nil**. On an error the
+  same batch is handed over again after a backoff (200 ms doubling to 10 s by default), and nothing
+  is committed. So **a handler is called again with the same ticks, even after it succeeded and a
+  later handler failed: handlers must be idempotent.**
+- **Decoding** (`Decode`) accepts exactly what `tick.v1.schema.json` accepts, with prices and
+  quantities parsed to scale-8 `int64` with integer arithmetic, plus one rule of ours: price and qty
+  must be positive (the schema allows `0.00000000`, the table does not). A field the schema does not
+  know is refused too: a new field means a new version. A message that does not decode goes to the
+  `Rejecter` (E3.5's DLQ) or, without one, is logged and counted; either way it is skipped and
+  committed with its batch. A rejecter that fails blocks the commit like a handler.
+- **Rebalance:** the client holds a rebalance back while a batch is in flight (`BlockRebalanceOnPoll`)
+  and the loop commits before it allows one, so partitions are never handed over with a batch
+  half-done. There is deliberately no commit in an "on revoked" callback: it would commit what was
+  fetched, not what was handled.
+- **Shutdown** (SIGTERM or Ctrl-C): stop fetching, let the batch in flight finish and commit (its
+  context is not cancelled by the signal; `ShutdownTimeout`, 20 s, bounds it), close, exit 0. A batch
+  whose handler was still failing at that point is not committed and arrives again after the restart.
+- **Environment of `run`:** `KAFKA_BROKERS` (default `localhost:29092`), `TICKS_CONSUMER_GROUP`
+  (`tick-writer`), `TICKS_TOPIC` (`ticks`), `TICKS_BATCH_SIZE` (500), `METRICS_LISTEN_ADDR`
+  (`127.0.0.1:9102`; the image sets `0.0.0.0:9102`).
+- **`/healthz`** is 200 when Kafka answers a ping (cached for 5 s) and 503 otherwise, with no cause in
+  the body. **`/metrics`**: `tickwriter_consumed_total`, `tickwriter_rejected_total`,
+  `tickwriter_batch_failures_total`, `tickwriter_committed_total`, `tickwriter_committed_batches_total`,
+  `tickwriter_last_commit_timestamp_seconds` and `tickwriter_consumer_lag{partition}` (refreshed every
+  10 s over its own admin connection).
+
+Integration tests (the dev stack must be up, `make up` in `deploy/`):
+
+```bash
+make test-integration    # a crash before the handler returns, a rebalance, a SIGTERM during a batch
+```
+
+
+### Limits and contract notes for E3.3, E3.4 and E3.5
+
+- **The harness is the batcher, and it does not wait.** A poll returns whatever has arrived (up to
+  `TICKS_BATCH_SIZE`), each poll is one `Handle` call and one commit, and there is no linger timer.
+  Under light load that is a small batch per record. A handler must not buffer rows across calls (that
+  would break commit-after-write); E3.3's "5,000 rows or 200 ms" needs a linger option here first.
+- **Handlers run in order and all run again on any failure**, so a Redis outage (E3.4) blocks the
+  inserts (E3.3) and re-inserts the same batch on every retry. It is idempotent but wasteful; decide
+  in E3.4 whether its failure may block the commit.
+- **A permanent handler error blocks every partition.** There is no typed "permanent" error yet:
+  E3.3 must turn a row the database refuses into a `Rejecter` call, not return it. `/healthz` goes 503
+  when a batch has been failing for 2 minutes, so the orchestrator sees the stall.
+- **The rejecter runs before the handlers.** If a shutdown abandons the batch, the same messages are
+  rejected again after the restart: E3.5's DLQ must be keyed by (topic, partition, offset).
+- **A commit that fails three times ends `run`** (exit 1); the batch comes again after the restart.
+  A generation error after a very long stall is therefore a restart, not a drop-and-continue.
+- Decoding follows Go's `encoding/json`: field names match case-insensitively and a repeated key is
+  last-wins, where the schema would refuse both. `1.0` for an integer field is refused, where the
+  schema accepts it. None of this can store a wrong value.

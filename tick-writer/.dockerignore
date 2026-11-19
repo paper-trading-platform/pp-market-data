@@ -1,0 +1,13 @@
+# Only go.mod, go.sum, cmd/, internal/ and migrations/ are copied into the build.
+.git
+bin/
+testdata/
+*.md
+Makefile
+Dockerfile
+.dockerignore
+.golangci.yml
+**/*_test.go
+**/testdata/
+.env
+.env.*

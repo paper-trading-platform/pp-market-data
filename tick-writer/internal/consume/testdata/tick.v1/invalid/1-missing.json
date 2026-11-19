@@ -1,0 +1,14 @@
+{
+  "eventId": "0e4d8fc8-3f37-4d39-b55e-1605df1da302",
+  "type": "Tick",
+  "version": 1,
+  "occurredAt": "2026-01-02T03:04:05Z",
+  "payload": {
+    "tsUs": 1767323045000000,
+    "seq": 1,
+    "price": "65432.10000000",
+    "qty": "0.01000000",
+    "side": "buy",
+    "datasetId": "sample-v1"
+  }
+}
