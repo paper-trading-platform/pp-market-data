@@ -49,7 +49,10 @@ func TestIntegrationSeaweedFSEqualsDisk(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(root, p)
 		key := prefix + "/valid/" + filepath.ToSlash(rel)
-		if _, err := cli.FPutObject(ctx, bucket, key, p, minio.PutObjectOptions{}); err != nil {
+		// Over plain HTTP minio-go signs the body in aws-chunked form; SeaweedFS 3.83 decodes it
+		// but forwards the encoded Content-Length to its filer, which fails with "unexpected EOF".
+		// An unsigned plain body avoids that.
+		if _, err := cli.FPutObject(ctx, bucket, key, p, minio.PutObjectOptions{DisableContentSha256: true}); err != nil {
 			return fmt.Errorf("upload %s: %w", key, err)
 		}
 		uploaded = append(uploaded, key)
