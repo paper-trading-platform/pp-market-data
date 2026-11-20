@@ -49,3 +49,29 @@ func TestBadBatchSizeIsRefused(t *testing.T) {
 		t.Fatalf("code %d %q", code, errOut.String())
 	}
 }
+
+func TestLoadServiceConfigDefaultsAndErrors(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	sc, err := loadServiceConfig(env(map[string]string{"TICKS_DB_URL": "postgres://x"}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.consumer.MaxBatch != 5000 || sc.consumer.Linger.String() != "200ms" || sc.consumer.Group != "tick-writer" ||
+		sc.consumer.Topic != "ticks" || sc.metricsAddr != "127.0.0.1:9102" || sc.consumer.Brokers[0] != "localhost:29092" {
+		t.Fatalf("%+v", sc)
+	}
+	for name, m := range map[string]map[string]string{
+		"no database":        {},
+		"zero batch":         {"TICKS_DB_URL": "x", "TICKS_BATCH_SIZE": "0"},
+		"batch not a number": {"TICKS_DB_URL": "x", "TICKS_BATCH_SIZE": "many"},
+		"bad linger":         {"TICKS_DB_URL": "x", "TICKS_FLUSH_INTERVAL": "soon"},
+		"negative linger":    {"TICKS_DB_URL": "x", "TICKS_FLUSH_INTERVAL": "-1s"},
+	} {
+		if _, err := loadServiceConfig(env(m), false); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if _, err := loadServiceConfig(env(nil), true); err != nil {
+		t.Fatalf("an extra handler stands in for the database: %v", err)
+	}
+}

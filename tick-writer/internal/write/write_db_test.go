@@ -239,3 +239,27 @@ func TestTicksAfterAPauseAreVisibleInTheBars(t *testing.T) {
 		}
 	}
 }
+
+// Values are bound parameters, never part of the SQL text: hostile strings are stored as plain data.
+// (The decoder refuses such symbols long before they get here; this is the second wall.)
+func TestHostileStringsAreStoredAsDataNotRunAsSQL(t *testing.T) {
+	e := setup(t)
+	evil := `x'); DROP TABLE ticks; --`
+	batch := []consume.Tick{{
+		Symbol: evil, TsUs: day.UnixMicro(), Seq: 1, Price: 1, Qty: 1, Side: "buy",
+		DatasetID: `' OR 1=1; DELETE FROM ticks; --`,
+	}}
+	if err := e.in.Handle(context.Background(), batch); err != nil {
+		t.Fatal(err)
+	}
+	var sym, ds string
+	if err := e.conn.QueryRow(context.Background(), `SELECT symbol, dataset_id FROM ticks`).Scan(&sym, &ds); err != nil {
+		t.Fatalf("the table is gone or unreadable: %v", err)
+	}
+	if sym != evil || ds != batch[0].DatasetID {
+		t.Fatalf("stored %q and %q", sym, ds)
+	}
+	if n := e.count(t); n != 1 {
+		t.Fatalf("%d rows", n)
+	}
+}

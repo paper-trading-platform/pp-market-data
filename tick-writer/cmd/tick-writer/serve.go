@@ -40,101 +40,144 @@ func metricsAddr(getenv func(string) string) string {
 	return envOr(getenv, "METRICS_LISTEN_ADDR", "127.0.0.1:9102")
 }
 
-// runService consumes the ticks topic. The inserter (E3.3) is a handler whenever TICKS_DB_URL is set;
-// E3.4 adds the latest-price updater. extra are further handlers (tests). With no handler at all it
-// refuses to start: a consumer without one would commit offsets for ticks it never stored.
-func runService(ctx context.Context, getenv func(string) string, extra []consume.Handler, stderr io.Writer) int {
-	say := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", a...) }
+// serviceConfig is everything `run` reads from the environment, checked.
+type serviceConfig struct {
+	dbURL       string
+	metricsAddr string
+	consumer    consume.Config // without Handlers, Metrics and Logger: runService adds them
+}
+
+// loadServiceConfig reads and checks the environment of `run`. hasExtraHandlers says whether a
+// handler is supplied by other means (tests): with no handler at all `run` refuses to start, because
+// a consumer without one would commit offsets for ticks it never stored.
+func loadServiceConfig(getenv func(string) string, hasExtraHandlers bool) (serviceConfig, error) {
 	dbURL := strings.TrimSpace(getenv("TICKS_DB_URL"))
-	if dbURL == "" && len(extra) == 0 {
-		say("error: TICKS_DB_URL is not set: the inserter needs it, and without a handler nothing is consumed (committing offsets for ticks that were not stored would lose them)")
-		return 2
+	if dbURL == "" && !hasExtraHandlers {
+		return serviceConfig{}, errors.New("TICKS_DB_URL is not set: the inserter needs it, and without a handler nothing is consumed (committing offsets for ticks that were not stored would lose them)")
 	}
 	batch, err := strconv.Atoi(envOr(getenv, "TICKS_BATCH_SIZE", "5000"))
 	if err != nil || batch < 1 {
-		say("error: TICKS_BATCH_SIZE must be a positive whole number")
-		return 2
+		return serviceConfig{}, errors.New("TICKS_BATCH_SIZE must be a positive whole number")
 	}
 	linger, err := time.ParseDuration(envOr(getenv, "TICKS_FLUSH_INTERVAL", "200ms"))
 	if err != nil || linger < 0 {
-		say("error: TICKS_FLUSH_INTERVAL must be a duration such as 200ms")
+		return serviceConfig{}, errors.New("TICKS_FLUSH_INTERVAL must be a duration such as 200ms")
+	}
+	return serviceConfig{
+		dbURL:       dbURL,
+		metricsAddr: metricsAddr(getenv),
+		consumer: consume.Config{
+			Brokers:         strings.Split(envOr(getenv, "KAFKA_BROKERS", "localhost:29092"), ","),
+			Group:           envOr(getenv, "TICKS_CONSUMER_GROUP", "tick-writer"),
+			Topic:           envOr(getenv, "TICKS_TOPIC", "ticks"),
+			MaxBatch:        batch,
+			Linger:          linger,
+			BackoffMin:      200 * time.Millisecond,
+			BackoffMax:      10 * time.Second,
+			ShutdownTimeout: 20 * time.Second,
+		},
+	}, nil
+}
+
+// newOpsServer serves /healthz and /metrics. Healthy means Kafka answers and the loop is not stuck
+// on a batch that keeps failing.
+func newOpsServer(addr string, reg *prometheus.Registry, c *consume.Consumer) *http.Server {
+	health := func(ctx context.Context) error {
+		if c.Stalled(stallLimit) {
+			return errors.New("a batch has been failing for too long")
+		}
+		return c.Ping(ctx)
+	}
+	return &http.Server{Addr: addr, Handler: ops.Handler(reg, health, 5*time.Second, time.Now), ReadHeaderTimeout: 5 * time.Second}
+}
+
+// background owns the goroutines that run next to the consumer: the ops server, the lag reporter
+// and the refresh loop. They get their own context, so that if the consumer fails for good while
+// the signal context is still live they are stopped too; otherwise the process would never exit and
+// nothing would restart it.
+type background struct {
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func startBackground(ctx context.Context, say func(string, ...any), srv *http.Server, cfg consume.Config, inserter *write.Inserter) *background {
+	bgCtx, cancel := context.WithCancel(ctx)
+	b := &background{cancel: cancel}
+	b.go1(func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			say("error: health and metrics server: %v", err)
+		}
+	})
+	b.go1(func() {
+		if err := consume.ReportLag(bgCtx, cfg, cfg.Metrics.Lag, 10*time.Second); err != nil {
+			say("error: lag reporter: %v", err)
+		}
+	})
+	if inserter != nil {
+		b.go1(func() { inserter.RefreshLoop(bgCtx) }) // refreshes once more when bgCtx ends
+	}
+	return b
+}
+
+func (b *background) go1(f func()) {
+	b.wg.Add(1)
+	go func() {
+		defer b.wg.Done()
+		f()
+	}()
+}
+
+// stop ends the goroutines and waits for them, the ops server first.
+func (b *background) stop(ctx context.Context, srv *http.Server) {
+	b.cancel()
+	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdown)
+	b.wg.Wait()
+}
+
+// runService consumes the ticks topic until ctx ends or the consumer fails for good, and returns
+// the exit code. The inserter (E3.3) is a handler whenever TICKS_DB_URL is set; E3.4 adds the
+// latest-price updater. extra are further handlers (tests).
+func runService(ctx context.Context, getenv func(string) string, extra []consume.Handler, stderr io.Writer) int {
+	say := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", a...) }
+	sc, err := loadServiceConfig(getenv, len(extra) > 0)
+	if err != nil {
+		say("error: %v", err)
 		return 2
 	}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	reg := prometheus.NewRegistry()
+
 	handlers := append([]consume.Handler(nil), extra...)
 	var inserter *write.Inserter
-	if dbURL != "" {
-		pool, err := pgxpool.New(ctx, dbURL)
+	if sc.dbURL != "" {
+		pool, err := pgxpool.New(ctx, sc.dbURL)
 		if err != nil {
 			say("error: database: %v", err) // pgx hides the password in its errors
 			return 1
 		}
-		defer pool.Close()
-		inserter = write.New(write.Config{Pool: pool, Metrics: write.NewMetrics(reg), Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil))})
+		defer pool.Close() // runs last, after the refresh loop has done its final pass
+		inserter = write.New(write.Config{Pool: pool, Metrics: write.NewMetrics(reg), Logger: logger})
 		handlers = append(handlers, inserter)
 	}
-	cfg := consume.Config{
-		Brokers:         strings.Split(envOr(getenv, "KAFKA_BROKERS", "localhost:29092"), ","),
-		Group:           envOr(getenv, "TICKS_CONSUMER_GROUP", "tick-writer"),
-		Topic:           envOr(getenv, "TICKS_TOPIC", "ticks"),
-		Handlers:        handlers,
-		MaxBatch:        batch,
-		Linger:          linger,
-		BackoffMin:      200 * time.Millisecond,
-		BackoffMax:      10 * time.Second,
-		ShutdownTimeout: 20 * time.Second,
-		Logger:          slog.New(slog.NewJSONHandler(os.Stderr, nil)),
-	}
-	cfg.Metrics = consume.NewMetrics(reg)
+
+	cfg := sc.consumer
+	cfg.Handlers, cfg.Metrics, cfg.Logger = handlers, consume.NewMetrics(reg), logger
 	c, err := consume.New(cfg)
 	if err != nil {
 		say("error: %v", err)
 		return 1
 	}
 
-	srv := &http.Server{Addr: metricsAddr(getenv), Handler: ops.Handler(reg, func(ctx context.Context) error {
-		// Healthy means Kafka answers and the loop is not stuck on a batch that keeps failing.
-		if c.Stalled(stallLimit) {
-			return errors.New("a batch has been failing for too long")
-		}
-		return c.Ping(ctx)
-	}, 5*time.Second, time.Now), ReadHeaderTimeout: 5 * time.Second}
-	// The lag reporter gets its own context: if Run fails for good while the signal context is still
-	// live, it must be stopped too, or the process would never exit and nothing would restart it.
-	bgCtx, stopBackground := context.WithCancel(ctx)
-	defer stopBackground()
-	var wg sync.WaitGroup
-	wg.Add(2)
-	if inserter != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			inserter.RefreshLoop(bgCtx) // refreshes once more when bgCtx ends
-		}()
-	}
-	go func() {
-		defer wg.Done()
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			say("error: health and metrics server: %v", err)
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		if err := consume.ReportLag(bgCtx, cfg, cfg.Metrics.Lag, 10*time.Second); err != nil {
-			say("error: lag reporter: %v", err)
-		}
-	}()
-
+	srv := newOpsServer(sc.metricsAddr, reg, c)
+	bg := startBackground(ctx, say, srv, cfg, inserter)
 	code := 0
 	if err := c.Run(ctx); err != nil {
 		say("error: %v", err)
 		code = 1
 	}
-	stopBackground()
-	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdown)
-	wg.Wait()
+	bg.stop(ctx, srv)
 	return code
 }
 
