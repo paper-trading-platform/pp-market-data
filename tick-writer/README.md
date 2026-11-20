@@ -63,8 +63,10 @@ ticks newer than the refreshed range**. So:
   5 minutes, the day) stays real-time, and later ticks show at once without another refresh
   (`TestTicksAfterTheRefreshedEdgeAreVisibleAtOnce`). Refreshing a day to its end would hide the
   rest of that day from readers until the next refresh.
-- **A finished range**, such as a whole dataset: pass a `to_ts` after the last tick (for example the
-  last tick plus one day) so its last buckets are materialized too.
+- **A finished range**, such as a whole dataset: a `to_ts` after the last tick would materialize its
+  last buckets, but it moves the watermark ahead of the data, so ticks that arrive later in that
+  range are invisible until refreshed. Only do it by hand when nothing more will be written there.
+  The inserter never does (it stops at the last tick); the last buckets stay real-time.
 - **An older range written later** (a replay of an older dataset after a newer one) is invisible
   until `refresh_bars` covers it (`TestPastBeforeTheWatermarkIsInvisibleUntilRefreshed`). The writer
   must call it for every range it writes, older ones included. Between the write and the refresh the
