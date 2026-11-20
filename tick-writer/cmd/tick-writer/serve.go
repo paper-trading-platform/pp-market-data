@@ -14,21 +14,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/consume"
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/ops"
+	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/write"
 )
 
-// registeredHandlers are the handlers `run` starts with. E3.3 adds the inserter and E3.4 the
-// latest-price updater here. With none, `run` refuses to start: a consumer without a handler would
-// commit offsets for ticks it never stored.
 // stallLimit is how long a batch may keep failing before /healthz says so. A handler error that can
 // never succeed (a row the database refuses) blocks every partition; this makes it visible to the
 // orchestrator instead of only in a counter.
 const stallLimit = 2 * time.Minute
-
-func registeredHandlers() []consume.Handler { return nil }
 
 func envOr(getenv func(string) string, key, def string) string {
 	if v := strings.TrimSpace(getenv(key)); v != "" {
@@ -43,16 +40,38 @@ func metricsAddr(getenv func(string) string) string {
 	return envOr(getenv, "METRICS_LISTEN_ADDR", "127.0.0.1:9102")
 }
 
-func runService(ctx context.Context, getenv func(string) string, handlers []consume.Handler, stderr io.Writer) int {
+// runService consumes the ticks topic. The inserter (E3.3) is a handler whenever TICKS_DB_URL is set;
+// E3.4 adds the latest-price updater. extra are further handlers (tests). With no handler at all it
+// refuses to start: a consumer without one would commit offsets for ticks it never stored.
+func runService(ctx context.Context, getenv func(string) string, extra []consume.Handler, stderr io.Writer) int {
 	say := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", a...) }
-	if len(handlers) == 0 {
-		say("error: no handlers are registered yet (the inserter arrives with E3.3); not consuming, because committing offsets without storing the ticks would lose them")
-		return 1
+	dbURL := strings.TrimSpace(getenv("TICKS_DB_URL"))
+	if dbURL == "" && len(extra) == 0 {
+		say("error: TICKS_DB_URL is not set: the inserter needs it, and without a handler nothing is consumed (committing offsets for ticks that were not stored would lose them)")
+		return 2
 	}
-	batch, err := strconv.Atoi(envOr(getenv, "TICKS_BATCH_SIZE", "500"))
+	batch, err := strconv.Atoi(envOr(getenv, "TICKS_BATCH_SIZE", "5000"))
 	if err != nil || batch < 1 {
 		say("error: TICKS_BATCH_SIZE must be a positive whole number")
 		return 2
+	}
+	linger, err := time.ParseDuration(envOr(getenv, "TICKS_FLUSH_INTERVAL", "200ms"))
+	if err != nil || linger < 0 {
+		say("error: TICKS_FLUSH_INTERVAL must be a duration such as 200ms")
+		return 2
+	}
+	reg := prometheus.NewRegistry()
+	handlers := append([]consume.Handler(nil), extra...)
+	var inserter *write.Inserter
+	if dbURL != "" {
+		pool, err := pgxpool.New(ctx, dbURL)
+		if err != nil {
+			say("error: database: %v", err) // pgx hides the password in its errors
+			return 1
+		}
+		defer pool.Close()
+		inserter = write.New(write.Config{Pool: pool, Metrics: write.NewMetrics(reg), Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil))})
+		handlers = append(handlers, inserter)
 	}
 	cfg := consume.Config{
 		Brokers:         strings.Split(envOr(getenv, "KAFKA_BROKERS", "localhost:29092"), ","),
@@ -60,12 +79,12 @@ func runService(ctx context.Context, getenv func(string) string, handlers []cons
 		Topic:           envOr(getenv, "TICKS_TOPIC", "ticks"),
 		Handlers:        handlers,
 		MaxBatch:        batch,
+		Linger:          linger,
 		BackoffMin:      200 * time.Millisecond,
 		BackoffMax:      10 * time.Second,
 		ShutdownTimeout: 20 * time.Second,
 		Logger:          slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 	}
-	reg := prometheus.NewRegistry()
 	cfg.Metrics = consume.NewMetrics(reg)
 	c, err := consume.New(cfg)
 	if err != nil {
@@ -86,6 +105,13 @@ func runService(ctx context.Context, getenv func(string) string, handlers []cons
 	defer stopBackground()
 	var wg sync.WaitGroup
 	wg.Add(2)
+	if inserter != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			inserter.RefreshLoop(bgCtx) // refreshes once more when bgCtx ends
+		}()
+	}
 	go func() {
 		defer wg.Done()
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

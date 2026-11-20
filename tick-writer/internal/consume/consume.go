@@ -49,7 +49,8 @@ type Config struct {
 	Rejecter Rejecter // optional; without one a bad message is logged and counted
 	Metrics  *Metrics // optional
 
-	MaxBatch        int           // most records handed over at once
+	MaxBatch        int           // most records handed over at once (a batch is flushed at this size)
+	Linger          time.Duration // how long after the first record of a batch to wait for more; 0: do not wait
 	BackoffMin      time.Duration // first wait after a failed attempt; doubles up to BackoffMax
 	BackoffMax      time.Duration
 	ShutdownTimeout time.Duration // how long a shutdown waits for the batch in flight
@@ -59,9 +60,10 @@ type Config struct {
 
 // source is the Kafka client as the loop sees it, so the loop can be tested without Kafka.
 type source interface {
-	// Poll blocks until there are records, and returns ctx's error when ctx ends. Partitions
-	// cannot be taken away from this consumer until Allow is called.
-	Poll(ctx context.Context, max int) ([]Record, error)
+	// Poll returns up to max records. With wait 0 it blocks until there are some; with wait > 0 it
+	// returns after at most that long, possibly with none. It returns ctx's error when ctx ends.
+	// Partitions cannot be taken away from this consumer until Allow is called.
+	Poll(ctx context.Context, max int, wait time.Duration) ([]Record, error)
 	// Commit stores the offsets after these records (one record per partition, the highest).
 	Commit(ctx context.Context, recs []Record) error
 	// Allow lets a pending rebalance go ahead: the batch is done and committed.
@@ -74,6 +76,7 @@ type Consumer struct {
 	cfg   Config
 	src   source
 	sleep func(ctx context.Context, d time.Duration) error
+	now   func() time.Time // the clock of the linger; tests replace it
 	m     *Metrics
 	log   *slog.Logger
 
@@ -123,7 +126,7 @@ func newConsumer(cfg Config, src source, sleep func(context.Context, time.Durati
 	if m == nil {
 		m = NewMetrics(nil)
 	}
-	return &Consumer{cfg: cfg, src: src, sleep: sleep, m: m, log: cfg.Logger}, nil
+	return &Consumer{cfg: cfg, src: src, sleep: sleep, now: time.Now, m: m, log: cfg.Logger}, nil
 }
 
 // errAbandoned says a batch was given up on during shutdown: it is not committed, so it is
@@ -139,7 +142,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 		c.src.Close()
 	}()
 	for ctx.Err() == nil {
-		recs, err := c.src.Poll(ctx, c.cfg.MaxBatch)
+		recs, err := c.src.Poll(ctx, c.cfg.MaxBatch, 0)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -149,6 +152,10 @@ func (c *Consumer) Run(ctx context.Context) error {
 		if len(recs) == 0 {
 			c.src.Allow()
 			continue
+		}
+		if recs, err = c.fill(ctx, recs); err != nil {
+			c.src.Allow()
+			return err
 		}
 		err = c.process(ctx, recs)
 		c.src.Allow() // only now can a rebalance take partitions away: the batch is committed
@@ -160,6 +167,35 @@ func (c *Consumer) Run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// fill is the batcher. The batch holds what the first poll returned; if it is smaller than MaxBatch
+// the harness keeps polling until the batch is full or Linger has passed since that first poll, so
+// a batch goes out at MaxBatch records or after Linger, whichever comes first. The handler is then
+// called once for the whole batch and the offsets are committed after it returns, so the rows in
+// the buffer and the offsets can never disagree: nothing is buffered beyond a Handle call. (The
+// partitions stay held during the linger: a rebalance waits at most Linger.) On shutdown the
+// records already polled are still handled and committed.
+func (c *Consumer) fill(ctx context.Context, recs []Record) ([]Record, error) {
+	if c.cfg.Linger <= 0 {
+		return recs, nil
+	}
+	deadline := c.now().Add(c.cfg.Linger)
+	for len(recs) < c.cfg.MaxBatch {
+		wait := deadline.Sub(c.now())
+		if wait <= 0 {
+			break
+		}
+		more, err := c.src.Poll(ctx, c.cfg.MaxBatch-len(recs), wait)
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			return nil, fmt.Errorf("consume: poll: %w", err)
+		}
+		recs = append(recs, more...)
+	}
+	return recs, nil
 }
 
 // processContext is the context of the batch in flight: it is not cancelled by the shutdown, only

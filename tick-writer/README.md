@@ -1,9 +1,9 @@
 # tick-writer
 
 Owns the `ticks` database: the table, the published bar views, and their migrations (E3.1), and the
-Kafka consumer harness that will fill it (E3.2). The handlers that store ticks (E3.3, E3.4) are not
-built yet, so `tick-writer run` refuses to start: a consumer with no handler would commit offsets
-for ticks it never stored.
+Kafka consumer harness (E3.2) with the inserter that fills the table (E3.3). The latest-price updater
+(E3.4) is not built yet. `tick-writer run` needs `TICKS_DB_URL` and refuses to start without a
+handler: a consumer with none would commit offsets for ticks it never stored.
 
 One binary, three commands: `migrate`, `run` and `healthcheck`. The image `pp/tick-writer:dev`
 (`docker build -t pp/tick-writer:dev .`) has the same three: `docker run --rm -e TICKS_DB_URL=...
@@ -133,8 +133,9 @@ Docker must be running. `go test -short ./...` skips them. Credentials are made 
   context is not cancelled by the signal; `ShutdownTimeout`, 20 s, bounds it), close, exit 0. A batch
   whose handler was still failing at that point is not committed and arrives again after the restart.
 - **Environment of `run`:** `KAFKA_BROKERS` (default `localhost:29092`), `TICKS_CONSUMER_GROUP`
-  (`tick-writer`), `TICKS_TOPIC` (`ticks`), `TICKS_BATCH_SIZE` (500), `METRICS_LISTEN_ADDR`
-  (`127.0.0.1:9102`; the image sets `0.0.0.0:9102`).
+  (`tick-writer`), `TICKS_TOPIC` (`ticks`), `TICKS_BATCH_SIZE` (5000), `TICKS_FLUSH_INTERVAL` (`200ms`),
+  `TICKS_DB_URL` (required, the inserter) and `METRICS_LISTEN_ADDR` (`127.0.0.1:9102`; the image sets
+  `0.0.0.0:9102`).
 - **`/healthz`** is 200 when Kafka answers a ping (cached for 5 s) and 503 otherwise, with no cause in
   the body. **`/metrics`**: `tickwriter_consumed_total`, `tickwriter_rejected_total`,
   `tickwriter_batch_failures_total`, `tickwriter_committed_total`, `tickwriter_committed_batches_total`,
@@ -150,10 +151,12 @@ make test-integration    # a crash before the handler returns, a rebalance, a SI
 
 ### Limits and contract notes for E3.3, E3.4 and E3.5
 
-- **The harness is the batcher, and it does not wait.** A poll returns whatever has arrived (up to
-  `TICKS_BATCH_SIZE`), each poll is one `Handle` call and one commit, and there is no linger timer.
-  Under light load that is a small batch per record. A handler must not buffer rows across calls (that
-  would break commit-after-write); E3.3's "5,000 rows or 200 ms" needs a linger option here first.
+- **The harness is the batcher** (E3.3). It polls until it has `TICKS_BATCH_SIZE` records (5,000) or
+  `TICKS_FLUSH_INTERVAL` (200 ms) has passed since the first record of the batch, whichever comes
+  first; the clock of that wait is injected, so the tests use a fake one. The first record of an empty
+  topic starts no timer. The whole batch is one `Handle` call and one commit. A handler must not buffer
+  rows across calls (that would commit an offset for a row still in memory). A rebalance waits at most
+  one linger.
 - **Handlers run in order and all run again on any failure**, so a Redis outage (E3.4) blocks the
   inserts (E3.3) and re-inserts the same batch on every retry. It is idempotent but wasteful; decide
   in E3.4 whether its failure may block the commit.
@@ -167,3 +170,25 @@ make test-integration    # a crash before the handler returns, a rebalance, a SI
 - Decoding follows Go's `encoding/json`: field names match case-insensitively and a repeated key is
   last-wins, where the schema would refuse both. `1.0` for an integer field is refused, where the
   schema accepts it. None of this can store a wrong value.
+
+## The inserter (E3.3): `internal/write`
+
+- `Handle` writes a batch with one statement,
+  `INSERT … SELECT FROM unnest(arrays) ON CONFLICT (symbol, ts, seq) DO NOTHING`: all of the batch or
+  none of it, and a tick that is already stored is skipped. So a redelivered batch, an overlapping
+  batch, or a duplicate inside one batch changes nothing (tests: the same 10,000 ticks twice,
+  overlapping ranges, a duplicate in one batch). A row the table refuses (the decoder already refuses
+  every such row) fails the whole batch and stores nothing.
+- **Bar refresh.** After a write the inserter notes the range. `RefreshLoop` (every 5 s) calls
+  `CALL refresh_bars(from, to)` once for the whole noted range, never per row, with `to` = the last
+  tick while ticks keep coming (the open minute, 5 minutes and day stay real-time), and once, after
+  30 s without writes, with `to` a day later so the last buckets are materialized too. An older range
+  written later is covered because the range starts at its earliest tick. A failed refresh is
+  retried and never affects the commit; the views lag by design. One more refresh runs at shutdown.
+- **Metrics:** `tickwriter_rows_inserted_total`, `tickwriter_rows_duplicate_total`,
+  `tickwriter_flush_duration_seconds`, `tickwriter_bar_refreshes_total`,
+  `tickwriter_bar_refresh_errors_total`.
+- Tests: `make test` (the database tests start a throwaway TimescaleDB, so Docker must be running) and
+  `go test -tags integration -run TestEndToEndFromKafka ./internal/write/` (20,000 ticks through the
+  dev stack's Kafka into a throwaway database).
+

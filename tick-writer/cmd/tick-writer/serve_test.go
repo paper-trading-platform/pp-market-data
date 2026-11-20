@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-func TestRunRefusesToConsumeWithoutHandlers(t *testing.T) {
+func TestRunRefusesToConsumeWithoutADatabase(t *testing.T) {
 	code, _, msg := runWith(nil, "run")
-	if code != 1 || !strings.Contains(msg, "no handlers") {
+	if code != 2 || !strings.Contains(msg, "TICKS_DB_URL") {
 		t.Fatalf("code %d %q", code, msg)
 	}
 }
