@@ -200,3 +200,42 @@ func TestRefreshMakesTheWrittenRangeMaterializedAndTheBarsAreRight(t *testing.T)
 		t.Fatalf("refreshes %v", got)
 	}
 }
+
+// A stream that pauses and then resumes on the same day: the ticks after the pause must show in the
+// bars at once, whatever refreshes ran during the pause.
+func TestTicksAfterAPauseAreVisibleInTheBars(t *testing.T) {
+	e := setup(t)
+	clock := day.Add(12 * time.Hour)
+	in := write.New(write.Config{
+		Pool: e.pool, Now: func() time.Time { return clock },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	tick := func(at time.Duration, seq int64, price int64) consume.Tick {
+		return consume.Tick{Symbol: "BTCUSDT", TsUs: day.Add(at).UnixMicro(), Seq: seq, Price: price * 100_000_000, Qty: 100_000_000, Side: "buy", DatasetID: "d"}
+	}
+	if err := in.Handle(context.Background(), []consume.Tick{tick(12*time.Hour+10*time.Second, 1, 100)}); err != nil {
+		t.Fatal(err)
+	}
+	in.Refresh(context.Background())
+	clock = clock.Add(10 * time.Minute) // a long pause: every idle timer has fired
+	in.Refresh(context.Background())
+	in.Refresh(context.Background())
+
+	// The stream resumes five minutes later, on the same day.
+	if err := in.Handle(context.Background(), []consume.Tick{tick(12*time.Hour+5*time.Minute+30*time.Second, 2, 130)}); err != nil {
+		t.Fatal(err)
+	}
+	in.Refresh(context.Background())
+
+	for _, view := range []string{"bars_1m", "bars_5m", "bars_1d"} {
+		var trades, closePrice int64
+		err := e.conn.QueryRow(context.Background(),
+			`SELECT sum(trade_count), (array_agg(close ORDER BY bucket_start DESC))[1] FROM `+view).Scan(&trades, &closePrice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trades != 2 || closePrice != 130*100_000_000 {
+			t.Errorf("%s after the pause: %d trades, last close %d; want 2 trades and a close of 130", view, trades, closePrice)
+		}
+	}
+}

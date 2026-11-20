@@ -21,10 +21,9 @@ type refreshHarness struct {
 func newRefreshHarness() *refreshHarness {
 	h := &refreshHarness{now: time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)}
 	h.in = New(Config{
-		Now:           func() time.Time { return h.now },
-		RefreshEvery:  5 * time.Second,
-		FinalizeAfter: 30 * time.Second,
-		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:          func() time.Time { return h.now },
+		RefreshEvery: 5 * time.Second,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		RefreshFunc: func(_ context.Context, from, to time.Time) error {
 			h.calls = append(h.calls, call{from, to})
 			return h.fail
@@ -85,18 +84,42 @@ func TestAnOlderRangeWrittenLaterIsRefreshedToo(t *testing.T) {
 	}
 }
 
-func TestAfterTheIdleTimeTheLastBucketsAreMaterializedOnce(t *testing.T) {
+func TestNoRefreshEverReachesPastTheLastTick(t *testing.T) {
 	h := newRefreshHarness()
 	h.in.noteWritten(at(12, 0, 0), at(12, 0, 30))
-	h.in.Refresh(context.Background()) // live
-	h.now = h.now.Add(31 * time.Second)
-	h.in.Refresh(context.Background()) // idle: finalize
-	h.in.Refresh(context.Background()) // nothing left to do
-	if len(h.calls) != 2 {
-		t.Fatalf("%d refreshes; want live and final", len(h.calls))
+	h.in.Refresh(context.Background())
+	h.now = h.now.Add(24 * time.Hour) // a very long pause
+	h.in.Refresh(context.Background())
+	h.in.Refresh(context.Background())
+	if len(h.calls) != 1 {
+		t.Fatalf("%d refreshes; a pause must not trigger one", len(h.calls))
 	}
-	if got := h.calls[1]; !got.to.Equal(at(12, 0, 30).Add(24 * time.Hour)) {
-		t.Fatalf("final refresh to %v; want a day after the last tick", got.to)
+	for _, c := range h.calls {
+		if c.to.After(at(12, 0, 30)) {
+			t.Fatalf("refreshed to %v, past the last tick: it would hide the ticks that come after a pause", c.to)
+		}
+	}
+}
+
+func TestAWriteDuringARefreshIsNotForgotten(t *testing.T) {
+	h := newRefreshHarness()
+	h.in.noteWritten(at(12, 0, 0), at(12, 0, 30))
+	first := true
+	h.in.cfg.RefreshFunc = func(_ context.Context, from, to time.Time) error {
+		h.calls = append(h.calls, call{from, to})
+		if first {
+			first = false
+			h.in.noteWritten(at(12, 0, 10), at(12, 0, 20)) // inside the range being refreshed
+		}
+		return nil
+	}
+	h.in.Refresh(context.Background())
+	h.in.Refresh(context.Background())
+	if len(h.calls) != 2 {
+		t.Fatalf("%d refreshes; the write that arrived during the first must get its own", len(h.calls))
+	}
+	if !h.calls[1].from.Equal(at(12, 0, 0)) {
+		t.Fatalf("second refresh from %v; the range must not have been advanced past the unrefreshed write", h.calls[1].from)
 	}
 }
 

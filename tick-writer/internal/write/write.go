@@ -52,9 +52,8 @@ type Config struct {
 	Metrics *Metrics // optional
 	Logger  *slog.Logger
 
-	Now           func() time.Time // the clock; default time.Now
-	RefreshEvery  time.Duration    // how often RefreshLoop looks at what was written; default 5 s
-	FinalizeAfter time.Duration    // idle time after which the last, open buckets are materialized; default 30 s
+	Now          func() time.Time // the clock; default time.Now
+	RefreshEvery time.Duration    // how often RefreshLoop looks at what was written; default 5 s
 
 	// RefreshFunc replaces the call of refresh_bars, for tests.
 	RefreshFunc func(ctx context.Context, from, to time.Time) error
@@ -69,8 +68,7 @@ type Inserter struct {
 	has         bool
 	from, to    time.Time // the range written and not yet refreshed (from) up to the last tick (to)
 	pendingLive bool      // something was written since the last refresh
-	needFinal   bool      // the last buckets are not materialized yet
-	lastWrite   time.Time
+	gen         uint64    // counts writes, so a refresh can tell whether one arrived while it ran
 }
 
 // New creates the inserter.
@@ -80,9 +78,6 @@ func New(cfg Config) *Inserter {
 	}
 	if cfg.RefreshEvery <= 0 {
 		cfg.RefreshEvery = 5 * time.Second
-	}
-	if cfg.FinalizeAfter <= 0 {
-		cfg.FinalizeAfter = 30 * time.Second
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -149,8 +144,8 @@ func (in *Inserter) noteWritten(from, to time.Time) {
 			in.to = to
 		}
 	}
-	in.pendingLive, in.needFinal = true, true
-	in.lastWrite = in.cfg.Now()
+	in.pendingLive = true
+	in.gen++
 }
 
 func (in *Inserter) callRefreshBars(ctx context.Context, from, to time.Time) error {
@@ -159,31 +154,28 @@ func (in *Inserter) callRefreshBars(ctx context.Context, from, to time.Time) err
 	return err
 }
 
-// Refresh looks at what was written since the last pass and refreshes the bar views for it.
-// While ticks keep arriving it refreshes up to the last tick, so the open minute, 5-minute bucket
-// and day stay real-time and later ticks show at once; once nothing was written for FinalizeAfter it
-// refreshes a day further, once, so the last buckets are materialized too. A failure keeps the
-// range and is retried on the next pass; it never affects the commit of offsets (the views lag by
-// design). RefreshLoop calls this every RefreshEvery.
+// Refresh refreshes the bar views for what was written since the last pass: the buckets from the
+// earliest tick written up to the last tick. The bucket the last tick is in is left alone, so the
+// open minute, 5-minute bucket and day stay real-time and later ticks show at once.
+//
+// It never refreshes past the last tick, not even after a long pause. After a refresh a view shows
+// the materialized buckets plus the ticks newer than the refreshed range, so a refresh that reached
+// into the future (to "finish" the last buckets) would hide the ticks that arrive when the stream
+// resumes (a test pins this). The last buckets simply stay real-time, which is correct and only a
+// little more work per read. An older range written later is covered because the range starts at
+// its earliest tick.
+//
+// A failure keeps the range and is retried on the next pass; it never affects the commit of
+// offsets (the views lag by design). RefreshLoop calls this every RefreshEvery.
 func (in *Inserter) Refresh(ctx context.Context) {
 	in.mu.Lock()
-	if !in.has {
+	if !in.has || !in.pendingLive {
 		in.mu.Unlock()
 		return
 	}
-	from, to := in.from, in.to
-	live := in.pendingLive
-	idle := in.cfg.Now().Sub(in.lastWrite) >= in.cfg.FinalizeAfter
-	final := !live && in.needFinal && idle
+	from, to, gen := in.from, in.to, in.gen
 	in.mu.Unlock()
-	if !live && !final {
-		return
-	}
-	target := to
-	if final {
-		target = to.Add(24 * time.Hour)
-	}
-	if err := in.cfg.RefreshFunc(ctx, from, target); err != nil {
+	if err := in.cfg.RefreshFunc(ctx, from, to); err != nil {
 		in.m.RefreshErrors.Inc()
 		in.cfg.Logger.Error("refresh of the bar views failed; will try again", "error", err)
 		return
@@ -191,18 +183,11 @@ func (in *Inserter) Refresh(ctx context.Context) {
 	in.m.Refreshes.Inc()
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	if final {
-		if in.to.Equal(to) && !in.pendingLive { // nothing was written meanwhile
-			in.needFinal, in.has = false, false
-		}
-		return
+	if in.gen != gen {
+		return // a write arrived while the refresh ran: it may be inside the range, so refresh again
 	}
-	// Live: everything up to `to` is refreshed; the next live window starts there, unless a write
-	// arrived meanwhile (it set pendingLive again and may have moved the range).
-	if in.to.Equal(to) && in.from.Equal(from) {
-		in.pendingLive = false
-		in.from = to
-	}
+	in.pendingLive = false
+	in.from = to // the next window starts at the bucket of the last tick
 }
 
 // RefreshLoop calls Refresh every RefreshEvery until ctx ends, then once more so that what was

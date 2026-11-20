@@ -89,7 +89,7 @@ func (k *kafkaSource) Poll(ctx context.Context, max int, wait time.Duration) ([]
 		failed = true
 		k.log.Warn("fetch error", "topic", topic, "partition", partition, "error", err)
 	})
-	if len(recs) == 0 && failed {
+	if len(recs) == 0 && failed && wait == 0 { // never inside a timed poll: it would outlast the linger
 		if err := sleepContext(ctx, 500*time.Millisecond); err != nil { // no busy loop while a topic or broker is missing
 			return nil, err
 		}

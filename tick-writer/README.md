@@ -181,14 +181,39 @@ make test-integration    # a crash before the handler returns, a rebalance, a SI
   every such row) fails the whole batch and stores nothing.
 - **Bar refresh.** After a write the inserter notes the range. `RefreshLoop` (every 5 s) calls
   `CALL refresh_bars(from, to)` once for the whole noted range, never per row, with `to` = the last
-  tick while ticks keep coming (the open minute, 5 minutes and day stay real-time), and once, after
-  30 s without writes, with `to` a day later so the last buckets are materialized too. An older range
-  written later is covered because the range starts at its earliest tick. A failed refresh is
-  retried and never affects the commit; the views lag by design. One more refresh runs at shutdown.
+  tick: the open minute, 5-minute bucket and day stay real-time. It **never refreshes past the last
+  tick, not even after a pause or at the end of a dataset**: a refresh into the future moves the view's
+  watermark ahead, and the ticks that arrive when the stream resumes would then be invisible
+  (`TestTicksAfterAPauseAreVisibleInTheBars`; an idle "finalize" refresh was built first and removed
+  after the review showed this). The last buckets stay computed on the fly, which is correct and a
+  little more work per read. An older range written later is covered because the range starts at its
+  earliest tick, and a write that lands while a refresh runs gets its own refresh. A failed refresh is
+  retried every pass and never affects the commit; the views lag by design. One more refresh runs at
+  shutdown.
 - **Metrics:** `tickwriter_rows_inserted_total`, `tickwriter_rows_duplicate_total`,
   `tickwriter_flush_duration_seconds`, `tickwriter_bar_refreshes_total`,
   `tickwriter_bar_refresh_errors_total`.
 - Tests: `make test` (the database tests start a throwaway TimescaleDB, so Docker must be running) and
   `go test -tags integration -run TestEndToEndFromKafka ./internal/write/` (20,000 ticks through the
   dev stack's Kafka into a throwaway database).
+
+### Known limits of the inserter (E3.3)
+
+- **A crash can lose the note of a range to refresh.** The range is noted in memory after the rows are
+  durable and their offsets committed. If the process is killed before the next refresh, nothing is
+  redelivered, so a range *older than the views' watermark* stays invisible in the views until
+  someone runs `CALL refresh_bars(from_ts, to_ts)` over it by hand (as the table owner). Ranges at the
+  live edge need nothing: they are real-time. Closing this needs a persisted dirty range or a scan
+  of recent rows on start; not built.
+- **A refresh that always fails** (for example the `bars_1d` volume overflow above) is retried every 5
+  s forever, with no backoff, and only the log and `tickwriter_bar_refresh_errors_total` show it;
+  `/healthz` does not.
+- **The linger adds up to 200 ms** (`TICKS_FLUSH_INTERVAL`) before any handler sees a batch smaller
+  than 5,000 records, E3.4's latest-price update included.
+- A batch is the same `[]Tick` for every handler: a handler must not change or keep it. Order holds
+  within a partition only, so E3.4 must take the latest tick per symbol by the largest `(ts, seq)`, not
+  the last element, and its write must be conditional (newer only), or a redelivery or an older replay
+  moves the price back.
+- If the poll fails with an error that is not the shutdown, the records collected for that batch are
+  dropped and `run` ends (exit 1); nothing was committed, so they come again after the restart.
 
