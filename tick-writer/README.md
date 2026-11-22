@@ -138,6 +138,15 @@ Docker must be running. `go test -short ./...` skips them. Credentials are made 
   (`tick-writer`), `TICKS_TOPIC` (`ticks`), `TICKS_BATCH_SIZE` (5000), `TICKS_FLUSH_INTERVAL` (`200ms`),
   `TICKS_DB_URL` (required, the inserter) and `METRICS_LISTEN_ADDR` (`127.0.0.1:9102`; the image sets
   `0.0.0.0:9102`).
+- **Data quality and the DLQ (E3.5).** Before any handler sees a batch, a message that does not decode as a Tick v1
+  event, and a tick that fails a rule, are written to `ticks.dlq` as a `DlqEnvelope` (`service` `tick-writer`, the
+  original topic, key and bytes, `reason.code` and `reason.message`, `failedAtTsUs`; the record key is the original
+  key). Original bytes that are not valid UTF-8 are kept as `base64:` plus their base64. The rules and their codes:
+  `price-not-positive`, `qty-not-positive`, `timestamp-too-old` (before `TICKS_MIN_TS`, default
+  `2009-01-03T00:00:00Z`, so old replay datasets pass) and `timestamp-too-far-ahead` (more than `TICKS_MAX_AHEAD`,
+  default `24h`, after the wall clock); a message that does not decode has the code `invalid-tick`. A DLQ publish that
+  fails is retried and the batch is not committed until it works. Counters:
+  `tickwriter_dlq_messages_total{code}` and `tickwriter_dlq_publish_failures_total`. Replaying the DLQ is out of scope.
 - **`/healthz`** is 200 when Kafka answers a ping (cached for 5 s) and 503 otherwise, with no cause in
   the body. **`/metrics`**: `tickwriter_consumed_total`, `tickwriter_rejected_total`,
   `tickwriter_batch_failures_total`, `tickwriter_committed_total`, `tickwriter_committed_batches_total`,

@@ -12,7 +12,7 @@ test:
 # Against the dev stack's Kafka (localhost:29092, or KAFKA_BROKERS); `make up` in deploy/ first.
 # internal/latest starts its own throwaway Valkey with Docker unless VALKEY_ADDR is set.
 test-integration:
-	go test -tags integration -count=1 -timeout 15m ./internal/consume/ ./internal/latest/
+	go test -tags integration -count=1 -timeout 15m ./internal/consume/ ./internal/latest/ ./internal/quality/
 
 image:
 	docker build -t pp/tick-writer:dev .

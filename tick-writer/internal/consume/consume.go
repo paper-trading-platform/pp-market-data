@@ -19,10 +19,26 @@ type Record struct {
 	Key, Value  []byte
 }
 
-// Rejected is a message that is not a valid Tick v1 event.
+// CodeInvalidTick is the Code of a message that does not decode as a valid Tick v1 event.
+const CodeInvalidTick = "invalid-tick"
+
+// Rejected is a message that must not be stored: it does not decode as a Tick v1 event (Code is
+// CodeInvalidTick), or the Checker refused the tick it decoded to (the Checker's code).
 type Rejected struct {
 	Record
-	Reason string
+	Code   string // a short stable name, for counters and for the DLQ
+	Reason string // the human-readable why
+}
+
+// Rejection says why a decoded tick must not be stored.
+type Rejection struct {
+	Code    string
+	Message string
+}
+
+// Checker judges a decoded tick before any handler sees it. It returns nil to accept.
+type Checker interface {
+	Check(t Tick) *Rejection
 }
 
 // Handler stores or publishes a batch of ticks. The harness calls every handler for each batch and
@@ -47,6 +63,7 @@ type Config struct {
 
 	Handlers []Handler
 	Rejecter Rejecter // optional; without one a bad message is logged and counted
+	Quality  Checker  // optional: ticks it refuses go to the Rejecter, not to the handlers (E3.5)
 	Metrics  *Metrics // optional
 
 	MaxBatch        int           // most records handed over at once (a batch is flushed at this size)
@@ -223,8 +240,14 @@ func (c *Consumer) process(ctx context.Context, recs []Record) error {
 	for _, r := range recs {
 		t, err := Decode(r.Value)
 		if err != nil {
-			rejected = append(rejected, Rejected{Record: r, Reason: err.Error()})
+			rejected = append(rejected, Rejected{Record: r, Code: CodeInvalidTick, Reason: err.Error()})
 			continue
+		}
+		if c.cfg.Quality != nil {
+			if rej := c.cfg.Quality.Check(t); rej != nil {
+				rejected = append(rejected, Rejected{Record: r, Code: rej.Code, Reason: rej.Message})
+				continue
+			}
 		}
 		t.Partition, t.Offset = r.Partition, r.Offset
 		ticks = append(ticks, t)
