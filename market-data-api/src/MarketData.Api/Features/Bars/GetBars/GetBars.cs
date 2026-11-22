@@ -70,7 +70,7 @@ public static partial class GetBars
         {
             clockUs = await clock.GetTsUsAsync(request.Symbol, ct);
         }
-        catch (ReplayClockUnavailableException)
+        catch (ValkeyUnavailableException)
         {
             // Not "no clock": that would call every bar final. The caller may retry.
             return Results.Problem(type: "urn:pptrade:problem:internal", title: "Something went wrong", statusCode: StatusCodes.Status500InternalServerError, instance: http.Request.Path);
