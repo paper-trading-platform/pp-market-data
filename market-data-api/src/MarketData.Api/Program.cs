@@ -1,5 +1,6 @@
 using MarketData.Api.Features.Bars.GetBars;
 using MarketData.Api.Features.Instruments.Search;
+using MarketData.Api.Features.Prices.GetLatest;
 using MarketData.Api.Infrastructure;
 using MarketData.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -32,6 +33,7 @@ builder.Services.AddDbContext<MarketDataDbContext>((sp, options) =>
     options.UseNpgsql(sp.GetRequiredService<IConfiguration>()["MARKETDATA_DB_CONNECTION"]));
 // Bars (E4.4): the ticks database as the read-only role, and the replay clock in Valkey. Both are opened on first use.
 builder.Services.AddSingleton<TicksDatabase>();
+builder.Services.AddSingleton<ValkeyConnection>();
 builder.Services.AddSingleton<IReplayClock, ValkeyReplayClock>();
 var app = builder.Build();
 
@@ -51,6 +53,7 @@ if (BarsConfigError(app.Configuration) is { } problem)
 app.MapGet("/healthz", () => Results.Ok());
 app.MapSearchInstruments();
 app.MapGetBars();
+app.MapGetLatestPrices();
 
 app.Run();
 return 0;

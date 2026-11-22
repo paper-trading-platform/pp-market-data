@@ -34,6 +34,9 @@ Indexes (migration `Initial`): trigram GIN indexes on `symbol` and on `lower(nam
 
 The tests build the `ticks` database from `../tick-writer/migrations` (read-only use of that folder, applied in order, as the dev stack's migrate run does) and start a real Valkey 8.0.2 from Testcontainers.
 
+## Latest prices (`GET /prices/latest?symbols=A,B,C`)
+1 to 50 comma-separated symbols (`^[A-Z0-9]{2,20}$` each; a parameter given twice, an empty entry or a space is a 400). One pipelined `HMGET` per distinct symbol on `price:latest:<SYMBOL>` in Valkey, read-only (ADR-008). `prices` has the symbols that have a tick, in request order, with `price` as the string tick-writer wrote (never parsed into a number), `tsUs`, `seq` and `asOf` (`tsUs` as RFC 3339 UTC, with six digits of microseconds when there are any). `unknown` lists the rest: a symbol with no key, or a hash that is not a price. A Valkey failure is a 500 problem, never "everything is unknown".
+
 ## Test
 ```bash
 make test    # real TimescaleDB 2.17.2 from Testcontainers (Docker must be running); the perf test is excluded
