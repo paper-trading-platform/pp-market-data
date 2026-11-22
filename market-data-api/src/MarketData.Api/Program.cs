@@ -1,4 +1,5 @@
 using MarketData.Api.Features.Bars.GetBars;
+using MarketData.Api.Features.Instruments.GetDetail;
 using MarketData.Api.Features.Instruments.Search;
 using MarketData.Api.Features.Prices.GetLatest;
 using MarketData.Api.Infrastructure;
@@ -35,6 +36,7 @@ builder.Services.AddDbContext<MarketDataDbContext>((sp, options) =>
 builder.Services.AddSingleton<TicksDatabase>();
 builder.Services.AddSingleton<ValkeyConnection>();
 builder.Services.AddSingleton<IReplayClock, ValkeyReplayClock>();
+builder.Services.AddSingleton<LatestPriceReader>();
 var app = builder.Build();
 
 if (string.IsNullOrWhiteSpace(app.Configuration["MARKETDATA_DB_CONNECTION"]))
@@ -52,6 +54,7 @@ if (BarsConfigError(app.Configuration) is { } problem)
 
 app.MapGet("/healthz", () => Results.Ok());
 app.MapSearchInstruments();
+app.MapGetInstrument();
 app.MapGetBars();
 app.MapGetLatestPrices();
 

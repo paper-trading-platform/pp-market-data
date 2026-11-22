@@ -1,7 +1,5 @@
-using System.Globalization;
 using System.Text.RegularExpressions;
 using MarketData.Api.Infrastructure;
-using StackExchange.Redis;
 
 namespace MarketData.Api.Features.Prices.GetLatest;
 
@@ -14,7 +12,6 @@ namespace MarketData.Api.Features.Prices.GetLatest;
 public static partial class GetLatestPrices
 {
     private const int MaxSymbols = 50;
-    private static readonly RedisValue[] Fields = ["price", "tsUs", "seq"];
 
     public static IEndpointRouteBuilder MapGetLatestPrices(this IEndpointRouteBuilder routes)
     {
@@ -25,12 +22,7 @@ public static partial class GetLatestPrices
     [GeneratedRegex(@"^[A-Z0-9]{2,20}\z")]
     private static partial Regex SymbolPattern();
 
-    [GeneratedRegex(@"^[0-9]+\.[0-9]{8}\z")]
-    private static partial Regex Price8Pattern();
-
-    private sealed record Latest(string Symbol, string Price, long TsUs, long Seq);
-
-    private static async Task<IResult> HandleAsync(HttpContext http, ValkeyConnection valkey, ILoggerFactory logs, CancellationToken ct)
+    private static async Task<IResult> HandleAsync(HttpContext http, LatestPriceReader reader, ILoggerFactory logs, CancellationToken ct)
     {
         var symbols = Parse(http.Request.Query, out var errors);
         if (symbols is null)
@@ -44,16 +36,10 @@ public static partial class GetLatestPrices
                 extensions: new Dictionary<string, object?> { ["errors"] = errors });
         }
 
-        RedisValue[][] rows;
+        LatestPrice?[] latest;
         try
         {
-            rows = await valkey.ReadAsync(async db =>
-            {
-                var batch = db.CreateBatch();
-                var pending = symbols.Select(s => batch.HashGetAsync("price:latest:" + s, Fields)).ToArray();
-                batch.Execute();
-                return await Task.WhenAll(pending);
-            }, ct);
+            latest = await reader.ReadAsync(symbols, ct);
         }
         catch (ValkeyUnavailableException e)
         {
@@ -62,40 +48,11 @@ public static partial class GetLatestPrices
             return Results.Problem(type: "urn:pptrade:problem:internal", title: "Something went wrong", statusCode: StatusCodes.Status500InternalServerError, instance: http.Request.Path);
         }
 
-        var prices = new List<Latest>();
-        var unknown = new List<string>();
-        for (var i = 0; i < symbols.Count; i++)
-        {
-            var row = rows[i];
-            if (TryRead(symbols[i], row, out var latest)) prices.Add(latest);
-            else unknown.Add(symbols[i]);
-        }
-
         return Results.Json(new
         {
-            prices = prices.Select(p => new { symbol = p.Symbol, price = p.Price, tsUs = p.TsUs, seq = p.Seq, asOf = FormatAsOf(p.TsUs) }),
-            unknown,
+            prices = latest.OfType<LatestPrice>().Select(p => new { symbol = p.Symbol, price = p.Price, tsUs = p.TsUs, seq = p.Seq, asOf = p.AsOf }),
+            unknown = symbols.Where((_, i) => latest[i] is null).ToList(),
         });
-    }
-
-    private static bool TryRead(string symbol, RedisValue[] row, out Latest latest)
-    {
-        latest = null!;
-        if (row.Any(v => v.IsNull)) return false;
-        var price = row[0].ToString();
-        if (!Price8Pattern().IsMatch(price)) return false;
-        if (!long.TryParse(row[1].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var tsUs) || tsUs > 253402300799999999) return false;
-        if (!long.TryParse(row[2].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var seq) || seq < 1) return false;
-        latest = new Latest(symbol, price, tsUs, seq);
-        return true;
-    }
-
-    /// <summary>tsUs as RFC 3339 UTC: whole seconds without a fraction, otherwise six digits of microseconds.</summary>
-    private static string FormatAsOf(long tsUs)
-    {
-        var time = DateTime.UnixEpoch.AddTicks(tsUs * 10);
-        var micros = tsUs % 1_000_000;
-        return time.ToString(micros == 0 ? "yyyy-MM-dd'T'HH:mm:ss'Z'" : "yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
     }
 
     /// <summary>The distinct symbols in request order, or null with the errors.</summary>

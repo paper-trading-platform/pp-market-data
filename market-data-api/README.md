@@ -37,6 +37,9 @@ The tests build the `ticks` database from `../tick-writer/migrations` (read-only
 ## Latest prices (`GET /prices/latest?symbols=A,B,C`)
 1 to 50 comma-separated symbols (`^[A-Z0-9]{2,20}$` each; a parameter given twice, an empty entry or a space is a 400). One pipelined `HMGET` per distinct symbol on `price:latest:<SYMBOL>` in Valkey, read-only (ADR-008). `prices` has the symbols that have a tick, in request order, with `price` as the string tick-writer wrote (never parsed into a number), `tsUs`, `seq` and `asOf` (`tsUs` as RFC 3339 UTC, with six digits of microseconds when there are any). `unknown` lists the rest: a symbol with no key, or a hash that is not a price. A Valkey failure is a 500 problem, never "everything is unknown".
 
+## Instrument detail (`GET /instruments/{symbol}`)
+The instrument, plus `latestPrice` and `asOf` from `price:latest:<SYMBOL>` and the day change: the latest price minus the first price of the UTC day that holds the latest tick's time (the replay clock, not the wall clock), which is `open` of that day's bar in `bars_1d`. `dayChange` is a signed 8-decimal string (integer subtraction, never `-0.00000000`); `dayChangeBps` is `change * 10000 / open` in `Int128`, truncated toward zero (-6.94 is -6). `latestPrice`, `asOf`, `dayChange` and `dayChangeBps` are `null` when the symbol has no usable latest price, and the change fields are `null` when it has no bar that day. 404 for an unknown symbol, 400 for one that is not shaped like a symbol, 500 when Valkey cannot be read.
+
 ## Test
 ```bash
 make test    # real TimescaleDB 2.17.2 from Testcontainers (Docker must be running); the perf test is excluded
