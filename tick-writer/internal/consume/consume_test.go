@@ -20,6 +20,7 @@ type fakeSource struct {
 	events     []string
 	commits    [][]Record
 	failCommit error
+	clock      *fakeClock
 }
 
 func (f *fakeSource) log(e string) {
@@ -28,7 +29,21 @@ func (f *fakeSource) log(e string) {
 	f.events = append(f.events, e)
 }
 
-func (f *fakeSource) Poll(ctx context.Context, max int) ([]Record, error) {
+func (f *fakeSource) Poll(ctx context.Context, max int, wait time.Duration) ([]Record, error) {
+	if wait > 0 && f.clock != nil { // a timed poll: it ends when the fake clock says so
+		f.mu.Lock()
+		queued := len(f.polls) > 0
+		f.mu.Unlock()
+		if !queued {
+			f.log("timed-poll")
+			select {
+			case <-f.clock.After(wait):
+				return nil, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
 	f.mu.Lock()
 	if len(f.polls) > 0 {
 		r := f.polls[0]
@@ -385,5 +400,166 @@ func TestStalledSaysSoWhileABatchKeepsFailingAndClearsOnSuccess(t *testing.T) {
 	}
 	if c.Stalled(time.Nanosecond) {
 		t.Fatal("still stalled after the batch succeeded")
+	}
+}
+
+// fakeClock only moves when a test says so.
+type fakeClock struct {
+	mu      sync.Mutex
+	now     time.Time
+	waiters []waiter
+}
+
+type waiter struct {
+	at time.Time
+	ch chan time.Time
+}
+
+func newFakeClock() *fakeClock { return &fakeClock{now: time.Unix(1_000_000, 0)} }
+
+func (c *fakeClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+
+func (c *fakeClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	if d <= 0 {
+		ch <- c.now
+		return ch
+	}
+	c.waiters = append(c.waiters, waiter{c.now.Add(d), ch})
+	return ch
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	kept := c.waiters[:0]
+	for _, w := range c.waiters {
+		if !w.at.After(c.now) {
+			w.ch <- c.now
+		} else {
+			kept = append(kept, w)
+		}
+	}
+	c.waiters = kept
+}
+
+func many(n int, partition int32) []Record {
+	out := make([]Record, n)
+	for i := range out {
+		out[i] = rec(partition, int64(i), int64(i+1))
+	}
+	return out
+}
+
+func lingerConsumer(t *testing.T, src *fakeSource, clock *fakeClock, handled chan int) *Consumer {
+	t.Helper()
+	src.clock = clock
+	c, err := newConsumer(Config{
+		MaxBatch: 5000, Linger: 200 * time.Millisecond,
+		Handlers: []Handler{handlerFunc(func(_ context.Context, b []Tick) error { handled <- len(b); return nil })},
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}, src, sleepContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.now = clock.Now
+	return c
+}
+
+func TestABatchBelowTheLimitWaitsForTheLingerAndThenGoesOut(t *testing.T) {
+	clock := newFakeClock()
+	src := &fakeSource{polls: [][]Record{many(4999, 0)}}
+	handled := make(chan int, 10)
+	c := lingerConsumer(t, src, clock, handled)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+
+	eventually(t, func() bool { return strings.Contains(src.trail(), "timed-poll") }) // the harness is lingering
+	clock.Advance(199 * time.Millisecond)
+	select {
+	case n := <-handled:
+		t.Fatalf("flushed %d rows after 199 ms; the linger is 200 ms", n)
+	case <-time.After(50 * time.Millisecond):
+	}
+	clock.Advance(time.Millisecond)
+	select {
+	case n := <-handled:
+		if n != 4999 {
+			t.Fatalf("flushed %d rows; want 4999", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no flush at 200 ms")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Run: %v", err)
+	}
+}
+
+func TestAFullBatchGoesOutAtOnceWithoutWaiting(t *testing.T) {
+	clock := newFakeClock()
+	src := &fakeSource{polls: [][]Record{many(5000, 0)}}
+	handled := make(chan int, 10)
+	c := lingerConsumer(t, src, clock, handled)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = c.Run(ctx) }()
+	select {
+	case n := <-handled:
+		if n != 5000 {
+			t.Fatalf("flushed %d", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("5,000 rows did not flush at once")
+	}
+	if strings.Contains(src.trail(), "timed-poll") {
+		t.Fatal("the harness waited for the linger with a full batch")
+	}
+}
+
+func TestRecordsThatArriveDuringTheLingerJoinTheBatch(t *testing.T) {
+	clock := newFakeClock()
+	src := &fakeSource{polls: [][]Record{many(100, 0), many(50, 1)}}
+	handled := make(chan int, 10)
+	c := lingerConsumer(t, src, clock, handled)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = c.Run(ctx) }()
+	eventually(t, func() bool { return strings.Contains(src.trail(), "timed-poll") })
+	clock.Advance(200 * time.Millisecond)
+	if n := <-handled; n != 150 {
+		t.Fatalf("flushed %d; want the 100 and the 50 together", n)
+	}
+}
+
+func TestNothingIsFlushedWhenNothingIsBuffered(t *testing.T) {
+	clock := newFakeClock()
+	src := &fakeSource{}
+	handled := make(chan int, 10)
+	c := lingerConsumer(t, src, clock, handled)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = c.Run(ctx) }()
+	clock.Advance(time.Hour) // the first poll has no timer: an empty topic never flushes
+	select {
+	case n := <-handled:
+		t.Fatalf("flushed %d rows from nothing", n)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+}
+
+func eventually(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

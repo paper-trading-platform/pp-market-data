@@ -63,24 +63,33 @@ func New(cfg Config) (*Consumer, error) {
 	return c, nil
 }
 
-func (k *kafkaSource) Poll(ctx context.Context, max int) ([]Record, error) {
-	fetches := k.cl.PollRecords(ctx, max)
+func (k *kafkaSource) Poll(ctx context.Context, max int, wait time.Duration) ([]Record, error) {
+	pollCtx := ctx
+	if wait > 0 {
+		var cancel context.CancelFunc
+		pollCtx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	fetches := k.cl.PollRecords(pollCtx, max)
 	if fetches.IsClientClosed() {
 		return nil, errors.New("the Kafka client is closed")
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	var recs []Record
+	var recs []Record // a timed poll that ran out of time has no records and no error to report
 	fetches.EachRecord(func(r *kgo.Record) {
 		recs = append(recs, Record{Topic: r.Topic, Partition: r.Partition, Offset: r.Offset, LeaderEpoch: r.LeaderEpoch, Key: r.Key, Value: r.Value})
 	})
 	failed := false
 	fetches.EachError(func(topic string, partition int32, err error) {
+		if pollCtx.Err() != nil && errors.Is(err, pollCtx.Err()) {
+			return // our own timeout
+		}
 		failed = true
 		k.log.Warn("fetch error", "topic", topic, "partition", partition, "error", err)
 	})
-	if len(recs) == 0 && failed {
+	if len(recs) == 0 && failed && wait == 0 { // never inside a timed poll: it would outlast the linger
 		if err := sleepContext(ctx, 500*time.Millisecond); err != nil { // no busy loop while a topic or broker is missing
 			return nil, err
 		}

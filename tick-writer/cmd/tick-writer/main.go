@@ -31,7 +31,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	case "migrate":
 		return runMigrate(ctx, getenv, stdout, stderr)
 	case "run":
-		return runService(ctx, getenv, registeredHandlers(), stderr)
+		return runService(ctx, getenv, nil, stderr)
 	case "healthcheck":
 		return healthcheck(ctx, getenv, stderr)
 	}
