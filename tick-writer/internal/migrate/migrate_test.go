@@ -489,17 +489,17 @@ func TestRefreshBarsMaterializesTheWrittenRange(t *testing.T) {
 		}
 	}
 	// A range in the past, not relative to now(): the refresh is for what was written (ADR-017).
-	// Buckets that end by 12:03 are materialized; the 5-minute bucket 12:00 and the day are not
-	// finished at 12:03, so they stay real-time.
+	// Everything that ends by 12:03 is materialized, the day before included (0004: a refresh starts at the
+	// beginning of time, so nothing pending is skipped); the 5-minute bucket 12:00 and the day are not finished at
+	// 12:03, so they stay real-time.
 	refresh("2026-03-02T00:00:00Z", "2026-03-02T12:03:00Z")
-	for v, want := range map[string]int64{"bars_1m": 5, "bars_5m": 0, "bars_1d": 0} {
+	for v, want := range map[string]int64{"bars_1m": 6, "bars_5m": 1, "bars_1d": 1} {
 		if got := materializedRows(t, conn, v); got != want {
 			t.Errorf("%s: %d materialized rows after refreshing 2026-03-02 up to 12:03; want %d", v, got, want)
 		}
 	}
-	// The unfinished buckets are still right. (The day before was never refreshed and is not shown:
-	// see TestPastBeforeTheWatermarkIsInvisibleUntilRefreshed.)
-	for view, want := range map[string][]bar{"bars_1m": wantBars1m()[1:], "bars_5m": wantBars5m()[1:], "bars_1d": wantBars1d()[1:]} {
+	// The unfinished buckets are still right, and so is the day before.
+	for view, want := range map[string][]bar{"bars_1m": wantBars1m(), "bars_5m": wantBars5m(), "bars_1d": wantBars1d()} {
 		if got := bars(t, conn, view); !slices.Equal(got, want) {
 			t.Errorf("after a refresh up to 12:03, %s:\n got  %+v\n want %+v", view, got, want)
 		}
@@ -559,6 +559,81 @@ func TestPastBeforeTheWatermarkIsInvisibleUntilRefreshed(t *testing.T) {
 	}
 	if n := count(t, conn, `SELECT count(*) FROM bars_1m`); n != 2 {
 		t.Fatalf("%d one-minute bars after refreshing it; want 2", n)
+	}
+}
+
+// Found by the replay test (E3.6): two writers, or a writer after a restart, call refresh_bars for ranges of their own.
+// A second caller that only wrote later ticks must not leave a gap between its range and the first caller's.
+func TestRefreshBarsLeavesNoGapBetweenTwoCallers(t *testing.T) {
+	d := newDB(t)
+	mustMigrate(t, d, migrate.Options{})
+	conn := d.Owner()
+	insert(t, conn,
+		tick{"BTCUSDT", at("2026-03-02T12:00:10Z"), 1, px(100), px(1)}, // A's
+		tick{"BTCUSDT", at("2026-03-02T12:10:10Z"), 2, px(110), px(1)}, // nobody refreshes the minutes in between ...
+		tick{"BTCUSDT", at("2026-03-02T12:20:10Z"), 3, px(120), px(1)}) // ... B's
+	call := func(from, to string) {
+		t.Helper()
+		if _, err := conn.Exec(context.Background(), `CALL refresh_bars($1, $2)`, at(from), at(to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call("2026-03-02T12:00:10Z", "2026-03-02T12:05:00Z") // writer A, up to 12:05
+	call("2026-03-02T12:20:10Z", "2026-03-02T12:21:30Z") // writer B, which only wrote 12:20 (its bucket is finished by 12:21:30)
+	if n := count(t, conn, `SELECT count(*) FROM bars_1m`); n != 3 {
+		t.Fatalf("%d one-minute bars; want 3: the tick at 12:10 fell into the gap between the two calls and vanished from the view", n)
+	}
+}
+
+// And the stale bucket: a late batch inside a bucket that was materialized already, refreshed with a to_ts inside that bucket.
+func TestRefreshBarsReMaterializesABucketThatReceivedLateTicks(t *testing.T) {
+	d := newDB(t)
+	mustMigrate(t, d, migrate.Options{})
+	conn := d.Owner()
+	insert(t, conn,
+		tick{"BTCUSDT", at("2026-03-02T12:00:10Z"), 1, px(100), px(1)},
+		tick{"BTCUSDT", at("2026-03-02T12:05:10Z"), 2, px(105), px(1)})
+	call := func(from, to string) {
+		t.Helper()
+		if _, err := conn.Exec(context.Background(), `CALL refresh_bars($1, $2)`, at(from), at(to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call("2026-03-02T12:00:00Z", "2026-03-02T12:05:20Z")                           // the 12:00 minute is materialized, the watermark is past it
+	insert(t, conn, tick{"BTCUSDT", at("2026-03-02T12:00:40Z"), 3, px(95), px(2)}) // a lagging writer's tick, into the 12:00 minute
+	call("2026-03-02T12:00:40Z", "2026-03-02T12:00:50Z")                           // its refresh ends inside that same minute
+	got := bars(t, conn, "bars_1m")
+	if len(got) != 2 || got[0].trades != 2 || got[0].low != px(95) || got[0].volume != px(3) {
+		t.Fatalf("the 12:00 bar after the late tick: %+v; want 2 trades, low 95, volume 3", got)
+	}
+}
+
+// A writer killed after it stored ticks and before its next refresh takes its pending range with it. A later refresh by anybody,
+// naming a range that has nothing to do with it, must still repair those buckets (the invalidation log is durable).
+func TestRefreshBarsRepairsWhatACrashedWriterNeverRefreshed(t *testing.T) {
+	d := newDB(t)
+	mustMigrate(t, d, migrate.Options{})
+	conn := d.Owner()
+	insert(t, conn,
+		tick{"BTCUSDT", at("2026-03-02T12:00:10Z"), 1, px(100), px(1)},
+		tick{"BTCUSDT", at("2026-03-02T12:30:10Z"), 2, px(130), px(1)})
+	call := func(from, to string) {
+		t.Helper()
+		if _, err := conn.Exec(context.Background(), `CALL refresh_bars($1, $2)`, at(from), at(to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call("2026-03-02T12:00:00Z", "2026-03-02T12:31:00Z") // the 12:00 minute is materialized
+	// the crashed writer stored these and never refreshed
+	insert(t, conn,
+		tick{"BTCUSDT", at("2026-03-02T12:00:20Z"), 3, px(110), px(1)},
+		tick{"BTCUSDT", at("2026-03-02T12:00:50Z"), 4, px(90), px(1)})
+	// a restarted writer's first refresh: only the range of its own (later) ticks
+	insert(t, conn, tick{"BTCUSDT", at("2026-03-02T12:40:10Z"), 5, px(140), px(1)})
+	call("2026-03-02T12:40:10Z", "2026-03-02T12:41:30Z")
+	got := bars(t, conn, "bars_1m")
+	if len(got) == 0 || got[0].trades != 3 || got[0].high != px(110) || got[0].low != px(90) || got[0].close_ != px(90) {
+		t.Fatalf("the 12:00 bar: %+v; want 3 trades, high 110, low 90, close 90 (the ticks of the crashed writer)", got)
 	}
 }
 

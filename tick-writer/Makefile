@@ -1,4 +1,4 @@
-.PHONY: test test-integration lint build image
+.PHONY: test test-integration test-e2e lint build image
 
 # Pinned so a lint run gives the same answer everywhere. golangci-lint is a GPL-3.0 dev tool,
 # run as a separate program and never linked into our code (docs/agent/conventions/go.md).
@@ -14,6 +14,11 @@ test:
 test-integration:
 	go test -tags integration -count=1 -timeout 15m ./internal/consume/ ./internal/latest/ ./internal/quality/
 
+# The end-to-end replay proof (E3.6): builds ingestion and tick-writer, starts TimescaleDB, Valkey and Kafka as throwaway containers, kills the
+# writer part-way. About 2 minutes per run; Docker must be running.
+test-e2e:
+	go test -tags e2e -count=1 -timeout 30m -v ./tests/replay/
+
 image:
 	docker build -t pp/tick-writer:dev .
 
@@ -24,4 +29,5 @@ lint:
 	@test -z "$$(gofmt -l .)" || { echo "gofmt needed on:"; gofmt -l .; exit 1; }
 	go vet ./...
 	go vet -tags integration ./...
+	go vet -tags e2e ./...
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run
