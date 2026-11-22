@@ -29,13 +29,13 @@ public static partial class GetBars
         return routes;
     }
 
-    [GeneratedRegex("^[A-Z0-9]{2,20}$")]
+    [GeneratedRegex(@"^[A-Z0-9]{2,20}\z")]
     private static partial Regex SymbolPattern();
 
-    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$")]
+    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})\z")]
     private static partial Regex TimestampPattern();
 
-    [GeneratedRegex("^[0-9]{1,4}$")]
+    [GeneratedRegex(@"^[0-9]{1,4}\z")]
     private static partial Regex WholeNumberPattern();
 
     private sealed record Interval(string Name, string View, long StepTicks);

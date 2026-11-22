@@ -234,6 +234,7 @@ public class BarsTests(PostgresFixture pg)
     [InlineData("limit=-5")]
     [InlineData("limit=abc")]
     [InlineData("limit=5&limit=6")]
+    [InlineData("limit=5%0A")] // a trailing newline must not slip through a `$` anchor
     public async Task Bars_limit_1001_rejected(string query)
     {
         await using var env = await EnvAsync(clockAtTheEnd: true);
@@ -260,6 +261,7 @@ public class BarsTests(PostgresFixture pg)
     [InlineData("interval=1M")]
     [InlineData("interval=1m&interval=5m")]
     [InlineData("interval=1m&from=yesterday")]
+    [InlineData("interval=1m&from=2026-01-02T00:00:00Z%0A")]
     [InlineData("interval=1m&to=2026-01-02")]
     [InlineData("interval=1m&from=2026-01-02T00:00:00")] // no zone
     [InlineData("interval=1m&from=2026-01-02T01:00:00Z&to=2026-01-02T01:00:00Z")] // empty range
