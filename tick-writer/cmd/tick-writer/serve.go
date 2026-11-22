@@ -21,6 +21,7 @@ import (
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/consume"
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/latest"
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/ops"
+	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/quality"
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/write"
 )
 
@@ -46,6 +47,7 @@ func metricsAddr(getenv func(string) string) string {
 type serviceConfig struct {
 	dbURL       string
 	valkeyAddr  string // VALKEY_ADDR: when set, the latest-price updater (E3.4) runs
+	rules       quality.Rules
 	metricsAddr string
 	consumer    consume.Config // without Handlers, Metrics and Logger: runService adds them
 }
@@ -67,7 +69,23 @@ func loadServiceConfig(getenv func(string) string, hasExtraHandlers bool) (servi
 	if err != nil || linger < 0 {
 		return serviceConfig{}, errors.New("TICKS_FLUSH_INTERVAL must be a duration such as 200ms")
 	}
+	rules := quality.Rules{}
+	if v := strings.TrimSpace(getenv("TICKS_MIN_TS")); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return serviceConfig{}, errors.New("TICKS_MIN_TS must be an RFC 3339 time such as 2009-01-03T00:00:00Z")
+		}
+		rules.MinTsUs = t.UnixMicro()
+	}
+	if v := strings.TrimSpace(getenv("TICKS_MAX_AHEAD")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return serviceConfig{}, errors.New("TICKS_MAX_AHEAD must be a positive duration such as 24h")
+		}
+		rules.MaxAhead = d
+	}
 	return serviceConfig{
+		rules:       rules,
 		dbURL:       dbURL,
 		valkeyAddr:  valkeyAddr,
 		metricsAddr: metricsAddr(getenv),
@@ -173,8 +191,19 @@ func runService(ctx context.Context, getenv func(string) string, extra []consume
 		handlers = append(handlers, latest.New(latest.Config{Client: vc}))
 	}
 
+	// E3.5: a tick that fails the rules, and a message that does not decode, go to ticks.dlq before any
+	// handler sees the batch. A DLQ publish that fails keeps the batch from being committed.
+	producer, err := quality.NewKafkaProducer(sc.consumer.Brokers)
+	if err != nil {
+		say("error: DLQ producer: %v", err)
+		return 1
+	}
+	defer producer.Close()
+
 	cfg := sc.consumer
 	cfg.Handlers, cfg.Metrics, cfg.Logger = handlers, consume.NewMetrics(reg), logger
+	cfg.Rejecter = quality.NewDLQ(quality.DLQConfig{Producer: producer, Metrics: quality.NewMetrics(reg)})
+	cfg.Quality = sc.rules
 	c, err := consume.New(cfg)
 	if err != nil {
 		say("error: %v", err)
