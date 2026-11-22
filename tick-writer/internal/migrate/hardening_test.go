@@ -108,7 +108,7 @@ func TestMigrationHistoryIsCheckedBeforeAnythingIsApplied(t *testing.T) {
 		rows string
 		want string
 	}{
-		"newer than the program": {`(1, '0001_ticks'), (2, '0002_bars'), (3, '0003_refresh_bars'), (4, '0004_from_the_future')`, "newer"},
+		"newer than the program": {`(1, '0001_ticks'), (2, '0002_bars'), (3, '0003_refresh_bars'), (5, '0005_from_the_future')`, "newer"},
 		"a hole":                 {`(1, '0001_ticks'), (3, '0003_refresh_bars')`, "hole"},
 		"a renamed file":         {`(1, '0001_other_name')`, "recorded as"},
 	}
