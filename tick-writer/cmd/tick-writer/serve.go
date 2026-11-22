@@ -16,8 +16,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/consume"
+	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/latest"
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/ops"
 	"github.com/paper-trading-platform/pp-market-data/tick-writer/internal/write"
 )
@@ -43,6 +45,7 @@ func metricsAddr(getenv func(string) string) string {
 // serviceConfig is everything `run` reads from the environment, checked.
 type serviceConfig struct {
 	dbURL       string
+	valkeyAddr  string // VALKEY_ADDR: when set, the latest-price updater (E3.4) runs
 	metricsAddr string
 	consumer    consume.Config // without Handlers, Metrics and Logger: runService adds them
 }
@@ -52,7 +55,8 @@ type serviceConfig struct {
 // a consumer without one would commit offsets for ticks it never stored.
 func loadServiceConfig(getenv func(string) string, hasExtraHandlers bool) (serviceConfig, error) {
 	dbURL := strings.TrimSpace(getenv("TICKS_DB_URL"))
-	if dbURL == "" && !hasExtraHandlers {
+	valkeyAddr := strings.TrimSpace(getenv("VALKEY_ADDR"))
+	if dbURL == "" && valkeyAddr == "" && !hasExtraHandlers {
 		return serviceConfig{}, errors.New("TICKS_DB_URL is not set: the inserter needs it, and without a handler nothing is consumed (committing offsets for ticks that were not stored would lose them)")
 	}
 	batch, err := strconv.Atoi(envOr(getenv, "TICKS_BATCH_SIZE", "5000"))
@@ -65,6 +69,7 @@ func loadServiceConfig(getenv func(string) string, hasExtraHandlers bool) (servi
 	}
 	return serviceConfig{
 		dbURL:       dbURL,
+		valkeyAddr:  valkeyAddr,
 		metricsAddr: metricsAddr(getenv),
 		consumer: consume.Config{
 			Brokers:         strings.Split(envOr(getenv, "KAFKA_BROKERS", "localhost:29092"), ","),
@@ -160,6 +165,12 @@ func runService(ctx context.Context, getenv func(string) string, extra []consume
 		defer pool.Close() // runs last, after the refresh loop has done its final pass
 		inserter = write.New(write.Config{Pool: pool, Metrics: write.NewMetrics(reg), Logger: logger})
 		handlers = append(handlers, inserter)
+	}
+
+	if sc.valkeyAddr != "" {
+		vc := redis.NewClient(&redis.Options{Addr: sc.valkeyAddr, Password: getenv("VALKEY_PASSWORD")})
+		defer func() { _ = vc.Close() }()
+		handlers = append(handlers, latest.New(latest.Config{Client: vc}))
 	}
 
 	cfg := sc.consumer
