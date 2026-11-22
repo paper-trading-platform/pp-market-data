@@ -132,6 +132,7 @@ public static partial class InstrumentSeed
         if (!SymbolPattern().IsMatch(symbol)) throw new SeedFileException(At("symbol must match [A-Z0-9]{2,20}"));
         var name = Text("name");
         var exchange = Text("exchange");
+        if (name.Any(char.IsControl) || exchange.Any(char.IsControl)) throw new SeedFileException(At("name and exchange must not contain control characters"));
         if (string.IsNullOrWhiteSpace(name)) throw new SeedFileException(At("name must not be blank"));
         if (string.IsNullOrWhiteSpace(exchange)) throw new SeedFileException(At("exchange must not be blank"));
         if (Text("currency") != "USD") throw new SeedFileException(At("currency must be USD"));
@@ -143,8 +144,17 @@ public static partial class InstrumentSeed
         var tick = Text("tickSize");
         if (!Price8Pattern().IsMatch(tick)) throw new SeedFileException(At("tickSize must be a decimal string with exactly 8 decimals"));
         var parts = tick.Split('.');
-        var units = long.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture) * 100_000_000L
-                    + long.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture); // at most 11 + 8 digits: fits a long
+        long units;
+        try
+        {
+            // up to 11 integer digits are allowed by Price8, which can exceed a long at scale 8 (above 92,233,720,368)
+            units = checked(long.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture) * 100_000_000L
+                            + long.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (OverflowException)
+        {
+            throw new SeedFileException(At("tickSize is too large"));
+        }
         if (units <= 0) throw new SeedFileException(At("tickSize must be greater than 0"));
 
         return new Item(symbol, name, exchange, units, status, synthetic.GetBoolean());

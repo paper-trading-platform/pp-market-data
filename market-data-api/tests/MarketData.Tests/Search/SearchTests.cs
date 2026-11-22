@@ -168,6 +168,12 @@ public class SearchTests(PostgresFixture pg)
     [InlineData("q=")]
     [InlineData("cursor=not-a-cursor")]
     [InlineData("cursor=%00%00")]
+    [InlineData("q=a&q=b")]
+    [InlineData("limit=5&limit=6")]
+    [InlineData("limit=1e2")]
+    [InlineData("limit=%205")]
+    [InlineData("limit=5%20")]
+    [InlineData("limit=+5")]
     public async Task Search_rejects_bad_input_with_a_problem(string query)
     {
         await using var env = await ApiEnv.CreateAsync(pg);

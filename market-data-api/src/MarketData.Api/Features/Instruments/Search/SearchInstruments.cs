@@ -126,6 +126,13 @@ public static class SearchInstruments
         {
             errors = [];
 
+            // A parameter given twice is ambiguous (the framework would join the values with a comma): refuse it.
+            foreach (var name in new[] { "q", "limit", "cursor" })
+            {
+                if (query.TryGetValue(name, out var values) && values.Count != 1) errors[name] = ["must be given once"];
+            }
+            if (errors.Count > 0) return null;
+
             string? q = null;
             if (query.TryGetValue("q", out var qValues))
             {
