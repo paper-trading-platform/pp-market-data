@@ -1,8 +1,10 @@
-# Stub targets from the initial setup (E0.1). The folder's first WP replaces them with real ones.
-.PHONY: test lint
+.PHONY: test lint perf
 
 test:
-	@echo "market-data/market-data-api: no tests yet"
+	dotnet test MarketData.slnx --filter "Category!=Perf"
+
+perf:
+	dotnet test MarketData.slnx --filter "Category=Perf" --logger "console;verbosity=detailed"
 
 lint:
-	@echo "market-data/market-data-api: no linters yet"
+	dotnet format MarketData.slnx --verify-no-changes --exclude src/MarketData.Api/Infrastructure/Persistence/Migrations
