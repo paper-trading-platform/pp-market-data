@@ -1,7 +1,9 @@
+using MarketData.Api.Features.Bars.GetBars;
 using MarketData.Api.Features.Instruments.Search;
 using MarketData.Api.Infrastructure;
 using MarketData.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 // `MarketData.Api migrate` applies the database migrations, loads the instrument seed and exits.
 if (args.Length > 0 && args[0] == "migrate")
@@ -28,6 +30,9 @@ var builder = WebApplication.CreateBuilder(args);
 // The connection string is read when the first request needs it, from MARKETDATA_DB_CONNECTION (environment only).
 builder.Services.AddDbContext<MarketDataDbContext>((sp, options) =>
     options.UseNpgsql(sp.GetRequiredService<IConfiguration>()["MARKETDATA_DB_CONNECTION"]));
+// Bars (E4.4): the ticks database as the read-only role, and the replay clock in Valkey. Both are opened on first use.
+builder.Services.AddSingleton<TicksDatabase>();
+builder.Services.AddSingleton<IReplayClock, ValkeyReplayClock>();
 var app = builder.Build();
 
 if (string.IsNullOrWhiteSpace(app.Configuration["MARKETDATA_DB_CONNECTION"]))
@@ -37,11 +42,39 @@ if (string.IsNullOrWhiteSpace(app.Configuration["MARKETDATA_DB_CONNECTION"]))
     return 2;
 }
 
+if (BarsConfigError(app.Configuration) is { } problem)
+{
+    Console.Error.WriteLine("error: " + problem);
+    return 2;
+}
+
 app.MapGet("/healthz", () => Results.Ok());
 app.MapSearchInstruments();
+app.MapGetBars();
 
 app.Run();
 return 0;
+
+// Names only, never values: a connection string holds a password.
+static string? BarsConfigError(IConfiguration configuration)
+{
+    var ticks = configuration["MARKETDATA_TICKS_CONNECTION"];
+    if (string.IsNullOrWhiteSpace(ticks)) return "MARKETDATA_TICKS_CONNECTION is not set (an Npgsql connection string for the ticks database, as the read-only role marketdata_reader)";
+    try
+    {
+        _ = new NpgsqlConnectionStringBuilder(ticks);
+    }
+    catch (ArgumentException)
+    {
+        return "MARKETDATA_TICKS_CONNECTION is not a valid Npgsql connection string";
+    }
+    var valkey = configuration["VALKEY_ADDR"];
+    if (string.IsNullOrWhiteSpace(valkey) || !valkey.Contains(':', StringComparison.Ordinal) || valkey.Contains(',', StringComparison.Ordinal))
+    {
+        return "VALKEY_ADDR is not set to one host:port (the Valkey that holds price:latest:<SYMBOL>)";
+    }
+    return null;
+}
 
 // The integration tests start the real application through WebApplicationFactory<Program>.
 public partial class Program;

@@ -3,6 +3,8 @@ using MarketData.Api.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Npgsql;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
 using Testcontainers.PostgreSql;
 
 namespace MarketData.Tests;
@@ -15,9 +17,35 @@ public sealed class PostgresFixture : IAsyncLifetime
     // The same image as the dev stack's `timescale` service.
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("timescale/timescaledb:2.17.2-pg17").Build();
 
+    // The dev stack's Valkey, started the first time a test needs it.
+    private readonly Lazy<Task<(IContainer Container, string Address)>> _valkey = new(StartValkeyAsync);
+    private readonly Lazy<Task<BarsDatabase>> _bars;
+
+    public PostgresFixture() => _bars = new(() => BarsDatabase.CreateAsync(_container.GetConnectionString()));
+
     public Task InitializeAsync() => _container.StartAsync();
 
-    public Task DisposeAsync() => _container.DisposeAsync().AsTask();
+    public async Task DisposeAsync()
+    {
+        if (_valkey.IsValueCreated) await (await _valkey.Value).Container.DisposeAsync();
+        await _container.DisposeAsync();
+    }
+
+    private static async Task<(IContainer, string)> StartValkeyAsync()
+    {
+        var container = new ContainerBuilder("valkey/valkey:8.0.2-alpine")
+            .WithPortBinding(6379, true)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6379))
+            .Build();
+        await container.StartAsync();
+        return (container, $"{container.Hostname}:{container.GetMappedPublicPort(6379)}");
+    }
+
+    /// <summary>host:port of a real Valkey.</summary>
+    public async Task<string> ValkeyAddressAsync() => (await _valkey.Value).Address;
+
+    /// <summary>One `ticks` database, built by tick-writer's own migrations and filled with a known data set. Read-only: share it.</summary>
+    public Task<BarsDatabase> BarsAsync() => _bars.Value;
 
     public async Task<string> NewDatabaseAsync()
     {
@@ -86,7 +114,7 @@ public sealed class ApiEnv : IAsyncDisposable
 
     public HttpClient Client { get; }
 
-    public static async Task<ApiEnv> CreateAsync(PostgresFixture pg, IEnumerable<SeedItem>? seed = null)
+    public static async Task<ApiEnv> CreateAsync(PostgresFixture pg, IEnumerable<SeedItem>? seed = null, IReadOnlyDictionary<string, string>? settings = null)
     {
         var cs = await pg.NewDatabaseAsync();
         await MarketDataDatabase.MigrateAsync(cs);
@@ -99,7 +127,14 @@ public sealed class ApiEnv : IAsyncDisposable
         {
             File.Delete(path);
         }
-        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.UseSetting("MARKETDATA_DB_CONNECTION", cs));
+        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("MARKETDATA_DB_CONNECTION", cs);
+            // the service refuses to start without these (E4.4); the instrument tests never reach them
+            b.UseSetting("MARKETDATA_TICKS_CONNECTION", "Host=127.0.0.1;Port=1;Database=unused;Username=unused;Password=unused");
+            b.UseSetting("VALKEY_ADDR", "127.0.0.1:1");
+            foreach (var (key, value) in settings ?? new Dictionary<string, string>()) b.UseSetting(key, value);
+        });
         return new ApiEnv(factory, cs);
     }
 
@@ -118,5 +153,6 @@ public sealed class ApiEnv : IAsyncDisposable
     {
         Client.Dispose();
         await _factory.DisposeAsync();
+        NpgsqlConnection.ClearAllPools(); // each test has its own database and pool; idle connections would add up past max_connections
     }
 }

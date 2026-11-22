@@ -9,6 +9,8 @@ Environment (nothing is read from files, nothing is logged):
 |---|---|---|
 | `MARKETDATA_DB_CONNECTION` | `migrate`, the API | an Npgsql connection string for the `marketdata` database (dev stack: `Host=localhost;Port=5435;Database=...;Username=...;Password=...`) |
 | `INSTRUMENTS_SEED_PATH` | `migrate` | path of an `instruments.json` ([format](../../contracts/instruments/FORMAT.md)) |
+| `MARKETDATA_TICKS_CONNECTION` | the API | an Npgsql connection string for the `ticks` database **as the read-only role `marketdata_reader`** (it can select from the three bar views and from nothing else) |
+| `VALKEY_ADDR` (`VALKEY_PASSWORD`) | the API | one `host:port` of the Valkey that holds `price:latest:<SYMBOL>` (the replay clock); the password is optional |
 | `ASPNETCORE_URLS` | the API | listen address; the image sets `http://+:8080` |
 
 ```bash
@@ -26,6 +28,11 @@ Seed reload policy: an upsert. A changed row is updated, an unchanged one is not
 `q` (1 to 40 characters, optional), `cursor`, `limit` (1 to 100, default 50), as in `contracts/openapi/market-data.yaml`. Order: exact symbol, symbol prefix, name prefix, then similarity (a typo such as `BTCUDST` finds `BTCUSDT`), and inside each group by symbol. A cursor belongs to the search it came from: another `q` gives a 400. Case is ignored. `%`, `_` and `\` typed by a user are plain characters. Errors are `application/problem+json` with `type` `urn:pptrade:problem:validation`. `synthetic` is stored but not exposed (it is not in the contract).
 
 Indexes (migration `Initial`): trigram GIN indexes on `symbol` and on `lower(name)` for prefix and similarity search, and a btree `text_pattern_ops` index on `symbol` for one- and two-letter prefixes (a trigram index cannot help with fewer than 3 characters).
+
+## Bars (`GET /instruments/{symbol}/bars`)
+`interval` (`1m`, `5m`, `1d`, required), `from`, `to` (RFC 3339 with a zone), `limit` (1 to 1000, default 500), `cursor`. Reads only the views `bars_1m`, `bars_5m` and `bars_1d`, as `marketdata_reader`, never the raw ticks. Always oldest first. With `from` the page goes forward from it; without, it is the newest `limit` bars before `to`. `to` defaults to the bucket after the one that holds the symbol's replay clock (the `tsUs` of `price:latest:<SYMBOL>`, ADR-017), so the newest, possibly open, bar is the last one. `final` is true when the bucket ends at or before the clock, and for every bar when the symbol has no clock. `prevCursor` and `nextCursor` are base64url JSON (`b` bar start, `d` direction, `i` interval, `s` symbol), bound to the symbol and the interval; garbage gives a 400. `nextCursor` never points past the open bar. An unknown symbol is a 404; a known one with no ticks is an empty page. If Valkey cannot be read the answer is a 500 problem (the contract has no 503), never "no clock, so everything is final".
+
+The tests build the `ticks` database from `../tick-writer/migrations` (read-only use of that folder, applied in order, as the dev stack's migrate run does) and start a real Valkey 8.0.2 from Testcontainers.
 
 ## Test
 ```bash
