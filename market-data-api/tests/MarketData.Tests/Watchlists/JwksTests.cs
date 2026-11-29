@@ -28,7 +28,8 @@ public class JwksTests(PostgresFixture pg)
         Assert.Equal(200, (await w.GetAsync("/watchlists", w.TokenFor(w.Alice))).Status);
         Assert.Equal(1, w.Jwks.Fetches);
         w.Time.Advance(TimeSpan.FromSeconds(2));
-        Assert.Equal(200, (await w.GetAsync("/watchlists", w.TokenFor(w.Alice))).Status);
+        Assert.Equal(200, (await w.GetAsync("/watchlists", w.TokenFor(w.Alice))).Status); // judged with the old keys while it looks again
+        await w.Jwks.WaitForFetchesAsync(2);
         Assert.Equal(2, w.Jwks.Fetches); // the cache ran out: looked again
         Assert.All(w.Jwks.Urls, u => Assert.Equal("http://auth.test/.well-known/jwks.json", u));
     }

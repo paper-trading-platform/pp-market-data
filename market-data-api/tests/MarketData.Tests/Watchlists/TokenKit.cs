@@ -27,18 +27,31 @@ public sealed class FakeJwks : HttpMessageHandler
     private readonly object _lock = new();
     public List<object> Keys { get; } = [];
     public bool Down { get; set; }
+    /// <summary>While set, a fetch waits for it (a slow or hung auth).</summary>
+    public TaskCompletionSource? Gate { get; set; }
     public int Fetches { get; private set; }
     public List<string> Urls { get; } = [];
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    public async Task WaitForFetchesAsync(int count)
     {
+        var end = DateTime.UtcNow.AddSeconds(5);
+        while (Fetches < count && DateTime.UtcNow < end) await Task.Delay(10);
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var gate = Gate;
         lock (_lock)
         {
             Fetches++;
             Urls.Add(request.RequestUri!.ToString());
+        }
+        if (gate is not null) await gate.Task.WaitAsync(cancellationToken);
+        lock (_lock)
+        {
             if (Down) throw new HttpRequestException("auth is down");
             var json = JsonSerializer.Serialize(new { keys = Keys.ToArray() });
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
         }
     }
 }
@@ -60,6 +73,13 @@ public static class Tokens
         if (notBeforeIn is { } nbf) payload["nbf"] = (now + nbf).ToUnixTimeSeconds();
         foreach (var k in payload.Where(p => p.Value is null).Select(p => p.Key).ToList()) payload.Remove(k);
         return Handler.CreateToken(JsonSerializer.Serialize(payload), new SigningCredentials(key.Signing, SecurityAlgorithms.RsaSha256));
+    }
+
+    /// <summary>Signed by the published key but with another `kid` in the header, or with none: only the `kid` is wrong.</summary>
+    public static string MintWithKid(TestKey key, string? kid, Guid sub, DateTimeOffset now)
+    {
+        var payload = JsonSerializer.Serialize(new { iss = Issuer, aud = Audience, sub = sub.ToString(), exp = (now + TimeSpan.FromMinutes(15)).ToUnixTimeSeconds() });
+        return Handler.CreateToken(payload, new SigningCredentials(new RsaSecurityKey(key.Rsa) { KeyId = kid }, SecurityAlgorithms.RsaSha256));
     }
 
     /// <summary>HS256 with the public key's modulus as the secret: the classic algorithm-confusion token.</summary>

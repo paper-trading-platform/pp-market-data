@@ -27,21 +27,28 @@ public sealed class JwksKeyStore(string url, JwksHttp http, TimeProvider clock, 
     private DateTimeOffset _attemptedAt = DateTimeOffset.MinValue;
 
     /// <summary>The keys as of now, without any I/O: what the token validation uses.</summary>
-    public IReadOnlyList<SecurityKey> Current => _keys;
+    public IReadOnlyList<SecurityKey> Current =>
+        clock.GetUtcNow() - _fetchedAt > cacheLifetime + cacheLifetime ? [] : _keys; // keys older than two cache lifetimes are no keys, whatever a fetch is doing
 
-    /// <summary>Makes sure the keys are fresh enough to judge a token with this `kid`.</summary>
+    /// <summary>
+    /// Makes sure the keys are good enough to judge a token with this `kid`. A caller whose key is known is never held up: if the cache has
+    /// run out the refresh goes on in the background and the caller is judged with the keys it has (they stop counting after two cache
+    /// lifetimes). A caller whose key is not known, or when there are no keys, waits for the fetch, because it cannot be judged without it.
+    /// </summary>
     public Task EnsureFreshAsync(string? kid, CancellationToken ct)
     {
         Task wait;
         lock (_lock)
         {
-            if (_inflight is not null) wait = _inflight; // a fetch is running: join it
-            else if (NeedsRefresh(kid))
+            var current = Current;
+            var judgeable = current.Count > 0 && kid is not null && current.Any(k => k.KeyId == kid);
+            if (_inflight is null && NeedsRefresh(kid))
             {
                 _attemptedAt = clock.GetUtcNow();
-                wait = _inflight = Task.Run(FetchAsync, CancellationToken.None); // not tied to this caller
+                _inflight = Task.Run(FetchAsync, CancellationToken.None); // not tied to this caller
             }
-            else return Task.CompletedTask;
+            if (judgeable || _inflight is null) return Task.CompletedTask;
+            wait = _inflight; // join the fetch that is running
         }
         return wait.WaitAsync(ct); // the caller may leave; the fetch goes on
     }

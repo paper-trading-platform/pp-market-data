@@ -29,7 +29,7 @@ public static class ReplaceWatchlistEndpoint
             {
                 await db.SaveChangesAsync(ct);
             }
-            catch (DbUpdateException)
+            catch (DbUpdateException e) when (e.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.ForeignKeyViolation })
             {
                 return Watchlist.Invalid(http, new() { ["symbols"] = ["a symbol is not an instrument"] });
             }

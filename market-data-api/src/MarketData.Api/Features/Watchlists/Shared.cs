@@ -62,15 +62,20 @@ public static partial class Watchlist
             buffer.Write(chunk, 0, read);
             if (buffer.Length > MaxBodyBytes) return (null, new() { ["body"] = ["must be at most 16 KB"] });
         }
-        JsonElement root;
         try
         {
-            root = JsonDocument.Parse(buffer.ToArray()).RootElement;
+            using var document = JsonDocument.Parse(buffer.ToArray());
+            return Check(document.RootElement);
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
-            return (null, new() { ["body"] = ["must be a JSON object"] });
+            return (null, new() { ["body"] = ["must be a JSON object with valid text"] }); // also a lone surrogate, which GetString refuses
         }
+    }
+
+    private static (WatchlistInput? Input, Dictionary<string, string[]> Errors) Check(JsonElement root)
+    {
+        var errors = new Dictionary<string, string[]>();
         if (root.ValueKind != JsonValueKind.Object) return (null, new() { ["body"] = ["must be a JSON object"] });
 
         string? name = null;
@@ -78,8 +83,14 @@ public static partial class Watchlist
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var haveName = false;
         var haveSymbols = false;
+        var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in root.EnumerateObject())
         {
+            if (!keys.Add(property.Name)) // a repeated property would let a later one add to the first
+            {
+                errors[property.Name.Length > 40 ? "body" : property.Name] = ["must appear only once"];
+                continue;
+            }
             switch (property.Name)
             {
                 case "name":
@@ -111,7 +122,12 @@ public static partial class Watchlist
         }
         if (!haveName && !errors.ContainsKey("name")) errors["name"] = ["is required"];
         if (!haveSymbols && !errors.ContainsKey("symbols")) errors["symbols"] = ["is required"];
-        if (name is not null && (name.Length == 0 || name.Length > MaxNameLength)) errors["name"] = ["must be 1 to 64 characters"];
+        if (name is not null && !errors.ContainsKey("name"))
+        {
+            if (name.Length == 0 || name.EnumerateRunes().Count() > MaxNameLength) errors["name"] = ["must be 1 to 64 characters"];
+            else if (name.Any(char.IsControl)) errors["name"] = ["must not contain control characters"];
+        }
+        if (symbols.Count > MaxSymbols) errors["symbols"] = [$"at most {MaxSymbols} symbols"];
         return errors.Count > 0 ? (null, errors) : (new WatchlistInput(name!, symbols), errors);
     }
 
