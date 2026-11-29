@@ -2,9 +2,12 @@ using MarketData.Api.Features.Bars.GetBars;
 using MarketData.Api.Features.Instruments.GetDetail;
 using MarketData.Api.Features.Instruments.Search;
 using MarketData.Api.Features.Prices.GetLatest;
+using MarketData.Api.Features.Watchlists;
 using MarketData.Api.Infrastructure;
+using MarketData.Api.Infrastructure.Auth;
 using MarketData.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 
 // `MarketData.Api migrate` applies the database migrations, loads the instrument seed and exits.
@@ -37,6 +40,18 @@ builder.Services.AddSingleton<TicksDatabase>();
 builder.Services.AddSingleton<ValkeyConnection>();
 builder.Services.AddSingleton<IReplayClock, ValkeyReplayClock>();
 builder.Services.AddSingleton<LatestPriceReader>();
+// Watchlists (E4.5): the token check. Auth's keys come from AUTH_JWKS_URL (the compose network name by default), fetched on first use.
+builder.Services.TryAddSingleton(TimeProvider.System);
+builder.Services.TryAddSingleton(_ => JwksHttp.Create());
+builder.Services.AddSingleton(sp =>
+{
+    var config = sp.GetRequiredService<IConfiguration>();
+    static TimeSpan Seconds(string? value, int fallback) => TimeSpan.FromSeconds(int.TryParse(value, out var n) && n > 0 ? n : fallback);
+    return new JwksKeyStore(config["AUTH_JWKS_URL"] ?? "http://auth:8080/.well-known/jwks.json", sp.GetRequiredService<JwksHttp>(), sp.GetRequiredService<TimeProvider>(),
+        Seconds(config["AUTH_JWKS_CACHE_SECONDS"], 300), Seconds(config["AUTH_JWKS_MIN_REFRESH_SECONDS"], 30), TimeSpan.FromSeconds(5), sp.GetRequiredService<ILogger<JwksKeyStore>>());
+});
+builder.Services.AddSingleton<TokenValidator>();
+builder.Services.AddSingleton<RequireUser>();
 var app = builder.Build();
 
 if (string.IsNullOrWhiteSpace(app.Configuration["MARKETDATA_DB_CONNECTION"]))
@@ -57,6 +72,7 @@ app.MapSearchInstruments();
 app.MapGetInstrument();
 app.MapGetBars();
 app.MapGetLatestPrices();
+app.MapWatchlists();
 
 app.Run();
 return 0;
