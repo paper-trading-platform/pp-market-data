@@ -86,6 +86,89 @@ namespace MarketData.Api.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_instruments_tick_size", "tick_size > 0");
                         });
                 });
+
+            modelBuilder.Entity("MarketData.Api.Infrastructure.Persistence.WatchlistRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "CreatedAt")
+                        .HasDatabaseName("ix_watchlists_user_created");
+
+                    b.ToTable("watchlists", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_watchlists_name", "btrim(name) <> '' AND char_length(name) <= 64");
+                        });
+                });
+
+            modelBuilder.Entity("MarketData.Api.Infrastructure.Persistence.WatchlistSymbolRow", b =>
+                {
+                    b.Property<Guid>("WatchlistId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("watchlist_id");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer")
+                        .HasColumnName("position");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("symbol");
+
+                    b.HasKey("WatchlistId", "Position");
+
+                    b.HasIndex("Symbol");
+
+                    b.HasIndex("WatchlistId", "Symbol")
+                        .IsUnique()
+                        .HasDatabaseName("ux_watchlist_symbols_symbol");
+
+                    b.ToTable("watchlist_symbols", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_watchlist_symbols_position", "position >= 0 AND position < 50");
+                        });
+                });
+
+            modelBuilder.Entity("MarketData.Api.Infrastructure.Persistence.WatchlistSymbolRow", b =>
+                {
+                    b.HasOne("MarketData.Api.Infrastructure.Persistence.InstrumentRow", null)
+                        .WithMany()
+                        .HasForeignKey("Symbol")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MarketData.Api.Infrastructure.Persistence.WatchlistRow", null)
+                        .WithMany("Symbols")
+                        .HasForeignKey("WatchlistId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MarketData.Api.Infrastructure.Persistence.WatchlistRow", b =>
+                {
+                    b.Navigation("Symbols");
+                });
 #pragma warning restore 612, 618
         }
     }

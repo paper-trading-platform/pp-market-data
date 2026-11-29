@@ -2,6 +2,8 @@ using System.Text.Json;
 using MarketData.Api.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
@@ -114,7 +116,7 @@ public sealed class ApiEnv : IAsyncDisposable
 
     public HttpClient Client { get; }
 
-    public static async Task<ApiEnv> CreateAsync(PostgresFixture pg, IEnumerable<SeedItem>? seed = null, IReadOnlyDictionary<string, string>? settings = null)
+    public static async Task<ApiEnv> CreateAsync(PostgresFixture pg, IEnumerable<SeedItem>? seed = null, IReadOnlyDictionary<string, string>? settings = null, Action<IServiceCollection>? services = null)
     {
         var cs = await pg.NewDatabaseAsync();
         await MarketDataDatabase.MigrateAsync(cs);
@@ -134,6 +136,7 @@ public sealed class ApiEnv : IAsyncDisposable
             b.UseSetting("MARKETDATA_TICKS_CONNECTION", "Host=127.0.0.1;Port=1;Database=unused;Username=unused;Password=unused");
             b.UseSetting("VALKEY_ADDR", "127.0.0.1:1");
             foreach (var (key, value) in settings ?? new Dictionary<string, string>()) b.UseSetting(key, value);
+            if (services is not null) b.ConfigureTestServices(services);
         });
         return new ApiEnv(factory, cs);
     }

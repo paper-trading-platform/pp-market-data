@@ -2,11 +2,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MarketData.Api.Infrastructure.Persistence;
 
-// The market-data API's own tables (E4.1): instruments only for now (watchlists come with E4.5). The bar views and
+// The market-data API's own tables: instruments (E4.1) and the users' watchlists (E4.5). The bar views and
 // the latest prices belong to tick-writer and are only read (ADR-008), so they are not part of this model.
 public sealed class MarketDataDbContext(DbContextOptions<MarketDataDbContext> options) : DbContext(options)
 {
     public DbSet<InstrumentRow> Instruments => Set<InstrumentRow>();
+    public DbSet<WatchlistRow> Watchlists => Set<WatchlistRow>();
+    public DbSet<WatchlistSymbolRow> WatchlistSymbols => Set<WatchlistSymbolRow>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -37,6 +39,30 @@ public sealed class MarketDataDbContext(DbContextOptions<MarketDataDbContext> op
             // ones. EF cannot express the index on lower(name) or two indexes on one column: the migration adds those by hand.
             e.HasIndex(x => x.Symbol).HasMethod("gin").HasOperators("gin_trgm_ops").HasDatabaseName("ix_instruments_symbol_trgm");
         });
+
+        // Watchlists (E4.5). `user_id` is only a value from the caller's token: there is no users table in this database.
+        b.Entity<WatchlistRow>(e =>
+        {
+            e.ToTable("watchlists", t => t.HasCheckConstraint("ck_watchlists_name", "btrim(name) <> '' AND char_length(name) <= 64"));
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+            e.Property(x => x.UserId).HasColumnName("user_id");
+            e.Property(x => x.Name).HasColumnName("name");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+            e.HasIndex(x => new { x.UserId, x.CreatedAt }).HasDatabaseName("ix_watchlists_user_created");
+            e.HasMany(x => x.Symbols).WithOne().HasForeignKey(x => x.WatchlistId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<WatchlistSymbolRow>(e =>
+        {
+            e.ToTable("watchlist_symbols", t => t.HasCheckConstraint("ck_watchlist_symbols_position", "position >= 0 AND position < 50"));
+            e.HasKey(x => new { x.WatchlistId, x.Position });
+            e.Property(x => x.WatchlistId).HasColumnName("watchlist_id");
+            e.Property(x => x.Position).HasColumnName("position");
+            e.Property(x => x.Symbol).HasColumnName("symbol");
+            e.HasIndex(x => new { x.WatchlistId, x.Symbol }).IsUnique().HasDatabaseName("ux_watchlist_symbols_symbol");
+            e.HasOne<InstrumentRow>().WithMany().HasForeignKey(x => x.Symbol).OnDelete(DeleteBehavior.Restrict);
+        });
     }
 }
 
@@ -50,4 +76,21 @@ public sealed class InstrumentRow
     public string Status { get; set; } = "active";
     public bool Synthetic { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public sealed class WatchlistRow
+{
+    public Guid Id { get; set; }
+    public Guid UserId { get; set; }
+    public string Name { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+    public List<WatchlistSymbolRow> Symbols { get; set; } = [];
+}
+
+public sealed class WatchlistSymbolRow
+{
+    public Guid WatchlistId { get; set; }
+    public int Position { get; set; }
+    public string Symbol { get; set; } = "";
 }
