@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -320,5 +321,110 @@ func TestServeStopsTheReplayAndTheServerOnShutdown(t *testing.T) {
 	}
 	if c.Status().State != Stopped || !r.ticks.closed.Load() {
 		t.Fatalf("state %s, producers closed: %v", c.Status().State, r.ticks.closed.Load())
+	}
+}
+
+// ---------------------------------------------------------------- load mode (E13.1)
+
+func (r *rig) loadFactory(multiplier int) Factory {
+	return NewFactory(Deps{
+		Datasets: r.source(),
+		NewTicks: func(datasetID string) (*publish.Producer, error) {
+			r.ds = append(r.ds, datasetID)
+			return publish.New(r.ticks, publish.Options{DatasetID: datasetID, QueueSize: 100})
+		},
+		NewDLQ:         func() (*publish.Producer, error) { return publish.NewRaw(r.dlq, 100) },
+		Clock:          r.clk,
+		FlushTimeout:   5 * time.Second,
+		LoadMultiplier: multiplier,
+	})
+}
+
+func TestARealSessionWithAMultiplierPublishesEveryTickNTimesAndMarksTheCopies(t *testing.T) {
+	r := newRig(t)
+	sess, err := r.loadFactory(3)(context.Background(), "valid", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(context.Background()) }()
+	if err := r.drive(done); err != nil {
+		t.Fatal(err)
+	}
+	recs := r.ticks.all()
+	if len(recs) != 240 {
+		t.Fatalf("%d records, want 80 × 3", len(recs))
+	}
+	if len(r.dlq.all()) != 0 {
+		t.Fatalf("%d DLQ messages: copies must never go to the DLQ", len(r.dlq.all()))
+	}
+	bySymbol := map[string]int{}
+	for _, rec := range recs {
+		var d struct {
+			Payload struct {
+				Symbol    string `json:"symbol"`
+				DatasetID string `json:"datasetId"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(rec.Value, &d); err != nil {
+			t.Fatal(err)
+		}
+		bySymbol[d.Payload.Symbol]++
+		wantDS := "valid.synthetic"
+		if d.Payload.Symbol == "BTCUSDT" || d.Payload.Symbol == "ETHUSDT" {
+			wantDS = "valid"
+		}
+		if d.Payload.DatasetID != wantDS {
+			t.Errorf("%s: dataset id %q, want %q", d.Payload.Symbol, d.Payload.DatasetID, wantDS)
+		}
+	}
+	for _, s := range []string{"BTCUSDT", "BTCUSDTX001", "BTCUSDTX002", "ETHUSDT", "ETHUSDTX001", "ETHUSDTX002"} {
+		if bySymbol[s] != 40 {
+			t.Errorf("%s: %d ticks, want 40", s, bySymbol[s])
+		}
+	}
+	st := sess.Stats()
+	if st.Published != 240 || st.Synthetic != 160 {
+		t.Fatalf("stats %+v, want 240 published and 160 synthetic", st)
+	}
+	if _, n := sess.Position(); n != 80 {
+		t.Fatalf("the scheduler emitted %d ticks, want 80: copies take no part in pacing", n)
+	}
+}
+
+func TestASessionWithAMultiplierRefusesASymbolThatCannotTakeTheSuffixBeforeAnythingIsPublished(t *testing.T) {
+	r := newRig(t)
+	long := "ABCDEFGHIJKLMNOPQ" // 17 letters: 17 + 4 > 20
+	dir := filepath.Join(r.root, "long-symbol")
+	copyDir(t, filepath.Join("testdata", "valid"), dir)
+	if err := os.Rename(filepath.Join(dir, "BTCUSDT"), filepath.Join(dir, long)); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(dir, long))
+	for _, e := range entries {
+		if err := os.Rename(filepath.Join(dir, long, e.Name()), filepath.Join(dir, long, strings.ReplaceAll(e.Name(), "BTCUSDT", long))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mpath := filepath.Join(dir, "manifest.json")
+	m, err := os.ReadFile(mpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mpath, []byte(strings.ReplaceAll(string(m), "BTCUSDT", long)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = r.loadFactory(2)(context.Background(), "long-symbol", 1)
+	var verr *ValidationError
+	if !errors.As(err, &verr) || !strings.Contains(err.Error(), long) {
+		t.Fatalf("got %v, want a ValidationError naming %s", err, long)
+	}
+	if len(r.ds) != 0 {
+		t.Fatalf("a producer was made (%v) for a replay that cannot start", r.ds)
+	}
+	// with the mode off the same dataset is fine
+	if _, err := r.loadFactory(1)(context.Background(), "long-symbol", 1); err != nil {
+		t.Fatalf("multiplier 1: %v", err)
 	}
 }

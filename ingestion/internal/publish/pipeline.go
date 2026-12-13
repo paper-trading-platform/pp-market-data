@@ -31,12 +31,18 @@ type PipelineOptions struct {
 	DatasetID string           // required: goes into the DLQ messages and their ids
 	Service   string           // the envelope's `service`; default "ingestion"
 	Now       func() time.Time // the wall clock of the failure; default time.Now
+	// LoadMultiplier is N of the load mode (E13.1, loadmode.go): 0 or 1 is off, 2 to MaxLoadMultiplier
+	// publishes every valid tick plus N-1 synthetic copies. The ticks publisher must then also be a
+	// DatasetPublisher (a *Producer is).
+	LoadMultiplier int
 }
 
 // PipelineStats are the counters E2.6 exposes.
 type PipelineStats struct {
-	Valid uint64            // ticks handed to the ticks producer (queued); acknowledged ones are in that producer's Stats().Published
-	DLQ   map[string]uint64 // messages handed to the DLQ producer, by reason code
+	Valid uint64 // ticks handed to the ticks producer (queued); acknowledged ones are in that producer's Stats().Published
+	// Synthetic counts the load mode's copies handed to the ticks producer, not the originals; 0 when it is off.
+	Synthetic uint64
+	DLQ       map[string]uint64 // messages handed to the DLQ producer, by reason code
 }
 
 // Pipeline sorts the stream: a valid tick goes on to `ticks`, an invalid tick or a row the
@@ -61,9 +67,16 @@ type Pipeline struct {
 	service string
 	now     func() time.Time
 
-	mu    sync.Mutex
-	valid uint64
-	dlqN  map[string]uint64
+	// load mode: multiplier is 1 when it is off; copies caches the copy symbols of each original
+	multiplier   int
+	synth        DatasetPublisher
+	synthDataset string
+	copies       map[string][]string
+
+	mu        sync.Mutex
+	valid     uint64
+	synthetic uint64
+	dlqN      map[string]uint64
 }
 
 // NewPipeline returns a pipeline over the two publishers.
@@ -73,8 +86,18 @@ func NewPipeline(ticks TickPublisher, dlq RawPublisher, o PipelineOptions) (*Pip
 		return nil, errors.New("publish: a pipeline needs both publishers")
 	case o.DatasetID == "":
 		return nil, errors.New("publish: a pipeline needs a dataset id")
+	case o.LoadMultiplier < 0 || o.LoadMultiplier > MaxLoadMultiplier:
+		return nil, fmt.Errorf("publish: the load multiplier must be 1 to %d, got %d", MaxLoadMultiplier, o.LoadMultiplier)
 	}
-	p := &Pipeline{v: NewValidator(), ticks: ticks, dlq: dlq, dataset: o.DatasetID, service: o.Service, now: o.Now, dlqN: map[string]uint64{}}
+	p := &Pipeline{v: NewValidator(), ticks: ticks, dlq: dlq, dataset: o.DatasetID, service: o.Service, now: o.Now, dlqN: map[string]uint64{}, multiplier: 1}
+	if o.LoadMultiplier > 1 {
+		ds, ok := ticks.(DatasetPublisher)
+		if !ok {
+			return nil, errors.New("publish: the load mode needs a ticks publisher that can publish under another dataset id")
+		}
+		p.multiplier, p.synth, p.synthDataset = o.LoadMultiplier, ds, o.DatasetID+SyntheticDatasetSuffix
+		p.copies = map[string][]string{}
+	}
 	if p.service == "" {
 		p.service = "ingestion"
 	}
@@ -117,15 +140,31 @@ func (p *Pipeline) Filter(next func(context.Context) (reader.Tick, error)) func(
 	}
 }
 
-// Emit publishes a tick that came out of Filter and counts it once it is queued.
+// Emit publishes a tick that came out of Filter and counts it once it is queued. With the load
+// mode on it then publishes the tick's N-1 synthetic copies at once (see loadmode.go); they are
+// counted in Stats().Synthetic and are not validated again, since they differ from the original
+// only in a symbol that was checked to fit. Call it from one goroutine at a time, as the scheduler
+// does.
 func (p *Pipeline) Emit(ctx context.Context, t reader.Tick) error {
+	if p.multiplier > 1 {
+		// refuse before the original goes out, so a symbol that cannot be copied never leaves half a fan-out
+		if _, err := p.copySymbols(t.Symbol); err != nil {
+			return err
+		}
+	}
 	if err := p.ticks.Publish(ctx, t); err != nil {
 		return err
 	}
+	var synthetic uint64
+	var err error
+	if p.multiplier > 1 {
+		synthetic, err = p.emitCopies(ctx, t)
+	}
 	p.mu.Lock()
 	p.valid++
+	p.synthetic += synthetic
 	p.mu.Unlock()
-	return nil
+	return err
 }
 
 // Reset forgets the seq history, for a new replay of the same or another dataset in the same
@@ -162,7 +201,7 @@ func (p *Pipeline) Stats() PipelineStats {
 	for k, v := range p.dlqN {
 		m[k] = v
 	}
-	return PipelineStats{Valid: p.valid, DLQ: m}
+	return PipelineStats{Valid: p.valid, Synthetic: p.synthetic, DLQ: m}
 }
 
 func (p *Pipeline) divertTick(ctx context.Context, t reader.Tick, v *Violation) error {

@@ -415,3 +415,19 @@ func TestHealthAndMetricsNeedNoTokenAndIgnoreOne(t *testing.T) {
 		}
 	}
 }
+
+// The synthetic counter is always there (0 when the load mode is off) and shows the copies only.
+func TestTheSyntheticCounterIsExposedAndStartsAtZero(t *testing.T) {
+	_, body, _ := get(t, Handler(&fakeReplay{st: control.Status{State: control.Idle, Speed: 1}}, &fakePinger{}, nil), "/metrics")
+	if line(body, "ingestion_synthetic_ticks_total") != "ingestion_synthetic_ticks_total 0" {
+		t.Fatalf("the counter must exist at 0:\n%s", body)
+	}
+	if !strings.Contains(body, "# TYPE ingestion_synthetic_ticks_total counter") || !strings.Contains(body, "# HELP ingestion_synthetic_ticks_total ") {
+		t.Fatalf("no help or type:\n%s", body)
+	}
+	r := &fakeReplay{st: control.Status{State: control.Running, Speed: 1}, tot: control.Totals{Published: 1000, Synthetic: 990}}
+	_, body, _ = get(t, Handler(r, &fakePinger{}, nil), "/metrics")
+	if line(body, "ingestion_synthetic_ticks_total") != "ingestion_synthetic_ticks_total 990" || line(body, "ingestion_ticks_published_total") != "ingestion_ticks_published_total 1000" {
+		t.Fatalf("%s", body)
+	}
+}

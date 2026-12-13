@@ -49,7 +49,8 @@ type Session interface {
 
 // SessionStats are the counters of one session.
 type SessionStats struct {
-	Published  uint64            // ticks acknowledged by the broker
+	Published  uint64            // ticks acknowledged by the broker (the load mode's copies included)
+	Synthetic  uint64            // the load mode's copies handed to the ticks producer (E13.1); 0 when it is off
 	DLQ        map[string]uint64 // messages handed to the dead-letter producer, by reason code
 	QueueDepth int               // records handed to the ticks producer and not yet acknowledged
 }
@@ -239,6 +240,7 @@ func (c *Controller) run(gen uint64, ctx context.Context, sess Session, done cha
 func (c *Controller) fold(gen uint64, sess Session) {
 	st := sess.Stats()
 	c.finished.Published += st.Published
+	c.finished.Synthetic += st.Synthetic
 	if c.finished.DLQ == nil {
 		c.finished.DLQ = map[string]uint64{}
 	}
@@ -266,13 +268,14 @@ func (c *Controller) Snapshot() (Status, Totals) {
 }
 
 func (c *Controller) totalsLocked() Totals {
-	t := Totals{Published: c.finished.Published, DLQ: map[string]uint64{}}
+	t := Totals{Published: c.finished.Published, Synthetic: c.finished.Synthetic, DLQ: map[string]uint64{}}
 	for reason, n := range c.finished.DLQ {
 		t.DLQ[reason] = n
 	}
 	if c.sess != nil && c.folded != c.gen {
 		st := c.sess.Stats()
 		t.Published += st.Published
+		t.Synthetic += st.Synthetic
 		t.QueueDepth = st.QueueDepth
 		for reason, n := range st.DLQ {
 			t.DLQ[reason] += n

@@ -38,6 +38,7 @@ type Config struct {
 	AutostartSpeed   int    // REPLAY_AUTOSTART_SPEED, default 1
 	Kafka            publish.Config
 	DLQTopic         string // KAFKA_TOPIC_DLQ, default ticks.dlq
+	LoadMultiplier   int    // LOAD_MULTIPLIER, default 1 (off): 2 to 1000 publishes every tick plus N-1 synthetic copies (E13.1)
 
 	// The token check of the control API (E2.7), the same settings and defaults as market-data-api.
 	AuthJWKSURL        string        // AUTH_JWKS_URL, default http://auth:8080/.well-known/jwks.json
@@ -53,7 +54,7 @@ func fromLookup(lookup func(string) (string, bool)) (Config, error) {
 	var problems []string
 	bad := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
-	c := Config{ListenAddr: "127.0.0.1:8081", MetricsAddr: "0.0.0.0:9101", AutostartSpeed: 1, DLQTopic: "ticks.dlq",
+	c := Config{ListenAddr: "127.0.0.1:8081", MetricsAddr: "0.0.0.0:9101", AutostartSpeed: 1, DLQTopic: "ticks.dlq", LoadMultiplier: 1,
 		AuthJWKSURL: "http://auth:8080/.well-known/jwks.json", AuthJWKSCache: 300 * time.Second, AuthJWKSMinRefresh: 30 * time.Second}
 	if v := get("CONTROL_LISTEN_ADDR"); v != "" {
 		c.ListenAddr = v
@@ -110,6 +111,14 @@ func fromLookup(lookup func(string) (string, bool)) (Config, error) {
 			c.AutostartSpeed = n
 		}
 	}
+	if v := get("LOAD_MULTIPLIER"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || v[0] == '+' || n < 1 || n > publish.MaxLoadMultiplier {
+			bad("LOAD_MULTIPLIER must be a whole number from 1 to %d (1 is off), got %q", publish.MaxLoadMultiplier, v)
+		} else {
+			c.LoadMultiplier = n
+		}
+	}
 	if v := get("KAFKA_TOPIC_DLQ"); v != "" {
 		c.DLQTopic = v
 	}
@@ -156,6 +165,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Any("kafkaBrokers", c.Kafka.Brokers),
 		slog.String("kafkaTopic", c.Kafka.Topic),
 		slog.String("dlqTopic", c.DLQTopic),
+		slog.Int("loadMultiplier", c.LoadMultiplier),
 		slog.String("authJwksUrl", redactURL(c.AuthJWKSURL)),
 		slog.Duration("authJwksCache", c.AuthJWKSCache),
 		slog.Duration("authJwksMinRefresh", c.AuthJWKSMinRefresh),

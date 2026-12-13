@@ -45,6 +45,7 @@ A file is read once, so its checksum is known only at its end: **the rows of a f
 make test             # go test -race -short ./...  (the gate)
 make lint             # gofmt, go vet, golangci-lint (pinned, run with `go run`)
 make test-memory      # streams a dataset of more than 1 GiB, about a minute
+make bench            # the load mode's throughput check, no Kafka (E13.1)
 make test-integration # the sample read back from the dev stack's SeaweedFS (needs the stack and the S3 keys)
 ```
 
@@ -88,6 +89,7 @@ Every route of the control API, `GET /status` included, needs an access token wi
 | `REPLAY_AUTOSTART_DATASET`, `REPLAY_AUTOSTART_SPEED` | none, `1` | start this dataset at boot, so Layer 1 runs without a gateway. If it cannot start, the service does not come up |
 | `KAFKA_BROKERS` | `localhost:29092` | comma-separated brokers |
 | `KAFKA_TOPIC_TICKS`, `KAFKA_TOPIC_DLQ` | `ticks`, `ticks.dlq` | the topics (created beforehand: the broker does not auto-create) |
+| `LOAD_MULTIPLIER` | `1` (off) | the load mode (E13.1, below): a whole number from 1 to 1000; anything else stops the service at start |
 | `PRODUCER_QUEUE_SIZE` | `10000` | records in flight before `Publish` blocks |
 | `PRODUCER_DELIVERY_TIMEOUT` | `60s` | how long a record is retried before the replay fails |
 
@@ -102,7 +104,7 @@ Stopping a replay (or shutting the service down) cancels it, flushes what was qu
 `METRICS_LISTEN_ADDR` (default `0.0.0.0:9101`) serves two routes, with no authentication and nothing secret in them:
 
 - `GET /healthz`: `200` when the process is up **and Kafka answers** (a cached metadata ping, at most one every 5 s, 3 s timeout), `503` when it does not. The JSON body says which (`{"status":"ok","kafka":{"reachable":true},"replay":{"state":"running","datasetId":"..."}}`); the replay state is shown but does not change the status (an idle service is healthy).
-- `GET /metrics` (Prometheus text): `ingestion_ticks_published_total` (acknowledged by Kafka), `ingestion_ticks_dlq_total{reason}`, `ingestion_producer_queue_depth` (in flight), `ingestion_replay_position_ts_us` (absent before the first tick), `ingestion_replay_state{state}` (1 for the current state), `ingestion_replay_speed`. The counters add up over every replay since the process started and never go down. **Ticks per second** is a query: `rate(ingestion_ticks_published_total[1m])`.
+- `GET /metrics` (Prometheus text): `ingestion_ticks_published_total` (acknowledged by Kafka), `ingestion_ticks_dlq_total{reason}`, `ingestion_producer_queue_depth` (in flight), `ingestion_replay_position_ts_us` (absent before the first tick), `ingestion_replay_state{state}` (1 for the current state), `ingestion_replay_speed`, and `ingestion_synthetic_ticks_total` (the load mode's copies; 0 when it is off). The counters add up over every replay since the process started and never go down. **Ticks per second** is a query: `rate(ingestion_ticks_published_total[1m])`.
 
 The image (`Dockerfile`, multi-stage, static binary, Alpine, user `10001`, no secrets) is built from this folder, with the first line from the umbrella root if you prefer `make`:
 
@@ -120,3 +122,30 @@ docker inspect --format '{{.State.Health.Status}}' ingestion      # healthy, aft
 ```
 
 E0.15 wires this image into the compose app profile (the `ticks` topic and `ticks.dlq` already exist there; `DATASETS_DIR` is the mounted datasets folder, and `REPLAY_AUTOSTART_DATASET` starts a replay at boot).
+
+## Load mode: symbol multiplication (E13.1)
+
+For the capacity test (E13.5) one dataset is not enough, so with `LOAD_MULTIPLIER=N` (2 to 1000) every valid tick the scheduler emits is published as itself **plus N − 1 copies**, at the same moment. The copies take no part in pacing: the clock, pause and speed work on the original ticks only, so the achievable rate is about N × the original ticks per second at the chosen speed (up to 100x), limited by the producer and the broker.
+
+| | Original | Copy k (1 to N − 1) |
+|---|---|---|
+| `symbol` | unchanged | the original + `X` + k as 3 digits: `BTCUSDT` gives `BTCUSDTX001` to `BTCUSDTX999` |
+| `seq`, `tsUs`, `price`, `qty`, `side` | as read | the same (ingestion never renumbers; `seq` is per symbol, and a copy symbol has its own sequence) |
+| `datasetId` | unchanged | the original + **`.synthetic`** |
+| event id | `EventID(datasetId, symbol, seq)` | the same function with the copy's own values: deterministic, distinct from every other |
+| Kafka key | the symbol | the copy's symbol |
+
+**Output of the load mode is synthetic.** The copy symbols are not in the instrument seed, and the `.synthetic` dataset id is the marker downstream (the tick schema is closed, so there is no field for it). Do not point a load run at a stack whose data you want to keep: tick-writer, the price caches and the ledger will see up to 1000 symbols that do not exist. What they do with them is E13.5's finding.
+
+- **Symbols that do not fit:** a symbol plus the 4 characters must stay within the contract's 20, so a dataset with a symbol of more than 16 letters does not start under a multiplier above 1. The start (`POST /start` answers 400 with `datasetId` in `errors`; `REPLAY_AUTOSTART_DATASET` stops the service) names the symbol, and nothing is published. The pipeline checks again for every symbol it meets, so an invalid copy is never published.
+- **Symbols that would collide:** a real symbol shaped like a copy of another real one (`AB` and `ABX001`) would share its Kafka key and symbol with that copy, two `seq` streams in one. The start is refused the same way when the multiplier would make such a copy (here: any multiplier above 1; for `ABX005`, from 6).
+- **Visible:** the service logs `load mode on` (a warning, with the multiplier and "output is synthetic") once at start, and `ingestion_synthetic_ticks_total` counts the copies handed to the producer (the originals are not in it). `ingestion_ticks_published_total` and the producer queue depth count originals and copies together, so `rate(ingestion_ticks_published_total[1m])` is the total rate. `/healthz` is unchanged.
+- **Back-pressure:** 1000 copies of one tick fill the producer's bounded queue at once; `Publish` blocks until Kafka acknowledges, as it does without the load mode (E2.3). A full queue is back-pressure working, not an error.
+- **Validation:** the copies are not sent through the validator again (they differ from a valid original only in a symbol checked to fit), and the encoder still refuses any tick the schema would refuse.
+- **Where it is wired:** inside the publish pipeline (`internal/publish/loadmode.go`, `Pipeline.Emit`), so a replay started over HTTP and the autostart both get it; `Producer.PublishAs` encodes a copy under the synthetic dataset id.
+
+Throughput check, no Kafka (the multiplication, validation by the encoder, JSON, the event id and the producer's queue, into a sink that acknowledges at once; fails below 100,000 ticks per second):
+
+```bash
+make bench             # go test -run '^$' -bench LoadMode -benchtime 3s ./internal/publish/   (not with -race)
+```

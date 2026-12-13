@@ -171,3 +171,48 @@ func TestBadKeySetSettingsRefuseToStart(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadMultiplierIsOffByDefaultAndTakesWholeNumbersFrom1To1000(t *testing.T) {
+	clearKafka(t)
+	c, err := fromLookup(env(map[string]string{"DATASETS_DIR": "/d"}))
+	if err != nil || c.LoadMultiplier != 1 {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	for v, want := range map[string]int{"1": 1, "2": 2, "100": 100, "1000": 1000} {
+		c, err := fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "LOAD_MULTIPLIER": v}))
+		if err != nil || c.LoadMultiplier != want {
+			t.Errorf("LOAD_MULTIPLIER %q: got %d, %v; want %d", v, c.LoadMultiplier, err, want)
+		}
+	}
+}
+
+func TestLoadMultiplierIgnoresSurroundingSpaces(t *testing.T) {
+	clearKafka(t)
+	c, err := fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "LOAD_MULTIPLIER": " 50 "}))
+	if err != nil || c.LoadMultiplier != 50 {
+		t.Fatalf("%d, %v", c.LoadMultiplier, err)
+	}
+}
+
+func TestEachBadLoadMultiplierRefusesToStartAndSaysWhy(t *testing.T) {
+	clearKafka(t)
+	for _, v := range []string{"0", "-1", "-1000", "1001", "100000", "abc", "2.5", "1e3", "0x10", "one", "+5"} {
+		_, err := fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "LOAD_MULTIPLIER": v}))
+		if err == nil || !strings.Contains(err.Error(), "LOAD_MULTIPLIER") || !strings.Contains(err.Error(), "1 to 1000") {
+			t.Errorf("LOAD_MULTIPLIER %q: err = %v", v, err)
+		}
+	}
+}
+
+func TestTheLoadMultiplierIsInTheLoggedConfig(t *testing.T) {
+	clearKafka(t)
+	c, err := fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "LOAD_MULTIPLIER": "7"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("config", "config", c)
+	if !strings.Contains(buf.String(), `"loadMultiplier":7`) {
+		t.Fatalf("%s", buf.String())
+	}
+}

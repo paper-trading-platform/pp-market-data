@@ -109,13 +109,20 @@ func build(sink Sink, o Options) (*Producer, error) {
 // records are retried until the sink's delivery timeout, so a caller that must not wait for ever
 // passes a context with a deadline.
 func (p *Producer) Publish(ctx context.Context, t reader.Tick) error {
+	return p.PublishAs(ctx, t, p.dataset)
+}
+
+// PublishAs is Publish with another dataset id in the event and in its id: the load mode's copies
+// carry the replay's dataset id plus ".synthetic". A producer made with NewRaw refuses it, as it
+// refuses Publish.
+func (p *Producer) PublishAs(ctx context.Context, t reader.Tick, datasetID string) error {
 	if err := p.state(); err != nil {
 		return err
 	}
 	if p.dataset == "" {
 		return errors.New("publish: this producer has no dataset id (made with NewRaw): use PublishRaw")
 	}
-	value, err := Encode(t, p.dataset)
+	value, err := Encode(t, datasetID)
 	if err != nil {
 		return err
 	}

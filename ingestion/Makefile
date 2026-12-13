@@ -1,4 +1,4 @@
-.PHONY: test test-memory test-integration lint build
+.PHONY: test test-memory test-integration bench lint build
 
 # Pinned so a lint run gives the same answer everywhere. golangci-lint is a GPL-3.0 dev tool,
 # run as a separate program and never linked into our code (docs/agent/conventions/go.md).
@@ -18,6 +18,11 @@ test-memory:
 # control against its Kafka (localhost:29092, or KAFKA_BROKERS). The stack must be up.
 test-integration:
 	go test -tags integration -count=1 -v ./...
+
+# The load mode's throughput check (E13.1): the multiplication and encoding with a sink that
+# acknowledges at once, no Kafka. Fails below 100,000 ticks per second. Run it without -race.
+bench:
+	go test -run '^$$' -bench LoadMode -benchtime 3s ./internal/publish/
 
 build:
 	go build -o bin/ingestion ./cmd/ingestion

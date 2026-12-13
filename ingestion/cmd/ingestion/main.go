@@ -49,6 +49,10 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	log.Info("ingestion starting", "version", version, "config", cfg)
+	if cfg.LoadMultiplier > 1 {
+		log.Warn("load mode on", "multiplier", cfg.LoadMultiplier,
+			"note", "output is synthetic: every tick is also published as copies with the symbols <SYMBOL>X001 and up and the datasetId <dataset>.synthetic")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -75,8 +79,9 @@ func run(log *slog.Logger) error {
 			}
 			return publish.NewRaw(sink, 1000)
 		},
-		Clock: replay.RealClock(),
-		Log:   log,
+		Clock:          replay.RealClock(),
+		Log:            log,
+		LoadMultiplier: cfg.LoadMultiplier,
 	})
 	ctl := control.New(ctx, factory, log)
 

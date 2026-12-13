@@ -79,3 +79,31 @@ func TestTotalsNeverDecreaseWhileSessionsComeAndGo(t *testing.T) {
 		}
 	}
 }
+
+func TestSyntheticTotalsAddUpLikeThePublishedOnes(t *testing.T) {
+	c, f := newCtl(t, "sample")
+	if _, err := c.Start(ctx, "sample", 1); err != nil {
+		t.Fatal(err)
+	}
+	f.last().mu.Lock()
+	f.last().stats = SessionStats{Published: 100, Synthetic: 90}
+	f.last().mu.Unlock()
+	if tot := c.Totals(); tot.Synthetic != 90 {
+		t.Fatalf("running %+v", tot)
+	}
+	if _, err := c.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tot := c.Totals(); tot.Synthetic != 90 {
+		t.Fatalf("after stop %+v", tot)
+	}
+	if _, err := c.Start(ctx, "sample", 1); err != nil {
+		t.Fatal(err)
+	}
+	f.last().mu.Lock()
+	f.last().stats = SessionStats{Published: 10, Synthetic: 9}
+	f.last().mu.Unlock()
+	if tot := c.Totals(); tot.Synthetic != 99 || tot.Published != 110 {
+		t.Fatalf("second replay %+v", tot)
+	}
+}

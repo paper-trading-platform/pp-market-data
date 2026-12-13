@@ -26,6 +26,10 @@ type Deps struct {
 	Clock        replay.Clock
 	Log          *slog.Logger
 	FlushTimeout time.Duration // how long a stop waits for the queued records (default 10 s)
+	// LoadMultiplier is LOAD_MULTIPLIER (E13.1): 0 or 1 is off; N > 1 publishes every valid tick plus
+	// N-1 synthetic copies. A replay whose dataset has a symbol that cannot take the copy suffix
+	// does not start.
+	LoadMultiplier int
 }
 
 // NewFactory returns the Factory of real sessions: the reader's merged stream, through the
@@ -50,6 +54,15 @@ func NewFactory(d Deps) Factory {
 		case err != nil:
 			return nil, fmt.Errorf("open dataset %s: %w", datasetID, err)
 		}
+		if d.LoadMultiplier > 1 {
+			symbols := make([]string, len(ds.Manifest.Symbols))
+			for i, s := range ds.Manifest.Symbols {
+				symbols[i] = s.Symbol
+			}
+			if err := publish.CheckLoadSymbols(symbols, d.LoadMultiplier); err != nil {
+				return nil, &ValidationError{Fields: map[string][]string{"datasetId": {err.Error()}}}
+			}
+		}
 		sched, err := replay.New(d.Clock, speed)
 		if err != nil {
 			return nil, &ValidationError{Fields: map[string][]string{"speed": {err.Error()}}}
@@ -69,7 +82,7 @@ func NewFactory(d Deps) Factory {
 			_ = stream.Close()
 			return nil, fmt.Errorf("dlq producer: %w", err)
 		}
-		pipe, err := publish.NewPipeline(ticks, dlq, publish.PipelineOptions{DatasetID: ds.Manifest.DatasetID})
+		pipe, err := publish.NewPipeline(ticks, dlq, publish.PipelineOptions{DatasetID: ds.Manifest.DatasetID, LoadMultiplier: d.LoadMultiplier})
 		if err != nil {
 			_ = ticks.Close(ctx)
 			_ = dlq.Close(ctx)
@@ -120,7 +133,8 @@ func (s *session) SetSpeed(speed int) error {
 }
 
 func (s *session) Stats() SessionStats {
-	return SessionStats{Published: s.ticks.Stats().Published, DLQ: s.pipe.Stats().DLQ, QueueDepth: s.ticks.Stats().QueueDepth}
+	ps, ts := s.pipe.Stats(), s.ticks.Stats()
+	return SessionStats{Published: ts.Published, Synthetic: ps.Synthetic, DLQ: ps.DLQ, QueueDepth: ts.QueueDepth}
 }
 
 func (s *session) Position() (int64, int64) {

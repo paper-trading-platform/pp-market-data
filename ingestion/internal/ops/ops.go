@@ -102,6 +102,7 @@ type collector struct {
 	r         Replay
 	published *prometheus.Desc
 	dlq       *prometheus.Desc
+	synthetic *prometheus.Desc
 	queue     *prometheus.Desc
 	position  *prometheus.Desc
 	state     *prometheus.Desc
@@ -113,6 +114,7 @@ func newCollector(r Replay) *collector {
 		r:         r,
 		published: prometheus.NewDesc("ingestion_ticks_published_total", "Ticks acknowledged by Kafka on the ticks topic, over every replay since the process started.", nil, nil),
 		dlq:       prometheus.NewDesc("ingestion_ticks_dlq_total", "Messages sent to the dead-letter topic, by reason code.", []string{"reason"}, nil),
+		synthetic: prometheus.NewDesc("ingestion_synthetic_ticks_total", "Synthetic copies made by the load mode (LOAD_MULTIPLIER above 1) and handed to the ticks producer; the originals are not counted. 0 when the load mode is off. They are also in ingestion_ticks_published_total once acknowledged.", nil, nil),
 		queue:     prometheus.NewDesc("ingestion_producer_queue_depth", "Records handed to the ticks producer and not yet acknowledged.", nil, nil),
 		position:  prometheus.NewDesc("ingestion_replay_position_ts_us", "Dataset time (microseconds since the epoch) of the last tick emitted; absent before the first.", nil, nil),
 		state:     prometheus.NewDesc("ingestion_replay_state", "1 for the state the replay is in, 0 for the others.", []string{"state"}, nil),
@@ -121,7 +123,7 @@ func newCollector(r Replay) *collector {
 }
 
 func (c *collector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{c.published, c.dlq, c.queue, c.position, c.state, c.speed} {
+	for _, d := range []*prometheus.Desc{c.published, c.dlq, c.synthetic, c.queue, c.position, c.state, c.speed} {
 		ch <- d
 	}
 }
@@ -129,6 +131,7 @@ func (c *collector) Describe(ch chan<- *prometheus.Desc) {
 func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	st, tot := c.r.Snapshot()
 	ch <- prometheus.MustNewConstMetric(c.published, prometheus.CounterValue, float64(tot.Published))
+	ch <- prometheus.MustNewConstMetric(c.synthetic, prometheus.CounterValue, float64(tot.Synthetic))
 	for reason, n := range tot.DLQ {
 		ch <- prometheus.MustNewConstMetric(c.dlq, prometheus.CounterValue, float64(n), reason)
 	}
