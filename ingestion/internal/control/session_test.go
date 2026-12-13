@@ -300,7 +300,7 @@ func TestServeStopsTheReplayAndTheServerOnShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: Handler(c, nil), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: Handler(c, nil, testGuard), ReadHeaderTimeout: 5 * time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, srv, l, c, 10*time.Second) }()

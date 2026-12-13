@@ -10,10 +10,10 @@ Replayed history behaves like a live market: correct order, correct pacing, no d
 - **The clock is the design (E2.2).** Pacing is computed from tick timestamps against an injected clock, so pause, resume and speed changes are tested with a fake clock and no sleeps.
 - **The producer guarantees ordering and identity (E2.3).** Idempotent producer, `acks=all`, key = symbol, and the file's `seq` kept. A bounded queue gives back-pressure instead of unbounded memory.
 - **Bad data never stops the stream (E2.4).** Invalid ticks go to `ticks.dlq` with a reason.
-- **An explicit state machine (E2.5)** for replay control, which rejects illegal transitions. The gateway enforces that only an admin can call it.
+- **An explicit state machine (E2.5)** for replay control, which rejects illegal transitions. Only an admin can call it: the gateway checks, and so does this service (E2.7, `internal/auth`).
 
 ## Planned layout
-`cmd/ingestion`, then `internal/{reader, replay, publish, control, platform}`.
+`cmd/ingestion`, then `internal/{reader, replay, publish, control, auth, platform}`.
 
 ## Work packages
 | WP | Title | Needs |
@@ -24,6 +24,7 @@ Replayed history behaves like a live market: correct order, correct pacing, no d
 | E2.4 | Validation and DLQ | E2.3 |
 | E2.5 | Replay control API | E2.2 |
 | E2.6 | Health and metrics | E2.2 |
+| E2.7 | The JWT and `replay:control` checked in this service (UF-5) | E2.5, E1.4 |
 | E13.1 | Symbol multiplication load mode (Extended) | E2.3 |
 | E10.1 | Simulated market clock on `market-clock` (Extended) | E2.2 |
 

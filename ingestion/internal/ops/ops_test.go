@@ -388,3 +388,30 @@ func TestAProbeWaitingForAnAskGivesUpWhenItsOwnContextIsDone(t *testing.T) {
 	}
 	close(gate)
 }
+
+// E2.7: the control API needs a token, these routes do not (the container's HEALTHCHECK and the
+// Prometheus scrape send none), whatever an Authorization header says.
+func TestHealthAndMetricsNeedNoTokenAndIgnoreOne(t *testing.T) {
+	h := Handler(&fakeReplay{st: control.Status{State: control.Idle, Speed: 1}}, &fakePinger{}, nil)
+	for _, authorization := range []string{"", "Bearer not-a-token"} {
+		for _, path := range []string{"/healthz", "/metrics"} {
+			srv := httptest.NewServer(h)
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if authorization != "" {
+				req.Header.Set("Authorization", authorization)
+			}
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			srv.Close()
+			if res.StatusCode != 200 {
+				t.Errorf("%s with Authorization %q: %d", path, authorization, res.StatusCode)
+			}
+		}
+	}
+}

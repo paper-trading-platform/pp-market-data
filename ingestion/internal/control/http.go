@@ -57,12 +57,24 @@ func toBody(s Status) statusBody {
 	return b
 }
 
+// Guard wraps a handler in a check of who is calling (auth.Require).
+type Guard func(http.Handler) http.Handler
+
 // Handler serves the API of admin-replay.yaml at its own paths (/status, /start, /pause,
-// /resume, /stop, /speed); the gateway's prefix is the gateway's business. There is no
-// authentication in Layer 1 (see the package comment).
-func Handler(c *Controller, log *slog.Logger) http.Handler {
+// /resume, /stop, /speed); the gateway's prefix is the gateway's business. Every route is behind
+// guard (E2.7): the control API has no route that is open. A nil guard is not "no check": it
+// refuses every call, so a wiring mistake closes the API instead of opening it.
+func Handler(c *Controller, log *slog.Logger, guard Guard) http.Handler {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
+	}
+	if guard == nil {
+		guard = func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				writeJSON(w, http.StatusUnauthorized, "application/problem+json", problem{Type: "urn:pptrade:problem:unauthorized", Title: "Sign in to continue", Status: http.StatusUnauthorized})
+			})
+		}
 	}
 	h := &api{c: c, log: log}
 	mux := http.NewServeMux()
@@ -72,7 +84,7 @@ func Handler(c *Controller, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /resume", h.resume)
 	mux.HandleFunc("POST /stop", h.stop)
 	mux.HandleFunc("POST /speed", h.speed)
-	return h.recoverer(mux)
+	return h.recoverer(guard(mux))
 }
 
 // recoverer turns a panic below it into the contract's 500, so that one bad request cannot take

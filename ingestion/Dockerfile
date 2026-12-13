@@ -23,8 +23,8 @@ RUN apk add --no-cache ca-certificates \
 COPY --from=build /out/ingestion /usr/local/bin/ingestion
 USER 10001:10001
 
-# Inside a container the APIs must listen on all interfaces. The control API has no authentication
-# in Layer 1: publish port 8081 to nothing but the internal network. 9101 serves /healthz and /metrics.
+# Inside a container the APIs must listen on all interfaces. The control API needs an admin
+# access token (E2.7), and port 8081 should still go to nothing but the internal network. 9101 serves /healthz and /metrics.
 ENV CONTROL_LISTEN_ADDR=0.0.0.0:8081 \
     METRICS_LISTEN_ADDR=0.0.0.0:9101
 EXPOSE 8081 9101

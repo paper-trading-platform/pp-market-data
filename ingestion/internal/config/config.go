@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/publish"
 )
@@ -36,6 +38,11 @@ type Config struct {
 	AutostartSpeed   int    // REPLAY_AUTOSTART_SPEED, default 1
 	Kafka            publish.Config
 	DLQTopic         string // KAFKA_TOPIC_DLQ, default ticks.dlq
+
+	// The token check of the control API (E2.7), the same settings and defaults as market-data-api.
+	AuthJWKSURL        string        // AUTH_JWKS_URL, default http://auth:8080/.well-known/jwks.json
+	AuthJWKSCache      time.Duration // AUTH_JWKS_CACHE_SECONDS, default 300
+	AuthJWKSMinRefresh time.Duration // AUTH_JWKS_MIN_REFRESH_SECONDS, default 30
 }
 
 // FromEnv reads the configuration from the process environment.
@@ -46,7 +53,8 @@ func fromLookup(lookup func(string) (string, bool)) (Config, error) {
 	var problems []string
 	bad := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
-	c := Config{ListenAddr: "127.0.0.1:8081", MetricsAddr: "0.0.0.0:9101", AutostartSpeed: 1, DLQTopic: "ticks.dlq"}
+	c := Config{ListenAddr: "127.0.0.1:8081", MetricsAddr: "0.0.0.0:9101", AutostartSpeed: 1, DLQTopic: "ticks.dlq",
+		AuthJWKSURL: "http://auth:8080/.well-known/jwks.json", AuthJWKSCache: 300 * time.Second, AuthJWKSMinRefresh: 30 * time.Second}
 	if v := get("CONTROL_LISTEN_ADDR"); v != "" {
 		c.ListenAddr = v
 	}
@@ -106,6 +114,25 @@ func fromLookup(lookup func(string) (string, bool)) (Config, error) {
 		c.DLQTopic = v
 	}
 
+	if v := get("AUTH_JWKS_URL"); v != "" {
+		c.AuthJWKSURL = v
+	}
+	if u, err := url.Parse(c.AuthJWKSURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		bad("AUTH_JWKS_URL must be an http or https URL")
+	}
+	seconds := func(key string, into *time.Duration) {
+		if v := get(key); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				bad("%s must be a whole number of seconds, 1 or more, got %q", key, v)
+				return
+			}
+			*into = time.Duration(n) * time.Second
+		}
+	}
+	seconds("AUTH_JWKS_CACHE_SECONDS", &c.AuthJWKSCache)
+	seconds("AUTH_JWKS_MIN_REFRESH_SECONDS", &c.AuthJWKSMinRefresh)
+
 	k, err := publish.ConfigFromEnv()
 	if err != nil {
 		problems = append(problems, err.Error())
@@ -129,6 +156,9 @@ func (c Config) LogValue() slog.Value {
 		slog.Any("kafkaBrokers", c.Kafka.Brokers),
 		slog.String("kafkaTopic", c.Kafka.Topic),
 		slog.String("dlqTopic", c.DLQTopic),
+		slog.String("authJwksUrl", redactURL(c.AuthJWKSURL)),
+		slog.Duration("authJwksCache", c.AuthJWKSCache),
+		slog.Duration("authJwksMinRefresh", c.AuthJWKSMinRefresh),
 	}
 	if c.S3 != nil {
 		attrs = append(attrs, slog.Group("s3", slog.String("endpoint", c.S3.Endpoint), slog.String("bucket", c.S3.Bucket),
@@ -142,4 +172,13 @@ func redact(s string) string {
 		return "[redacted]"
 	}
 	return s[:2] + "…[redacted]"
+}
+
+// redactURL hides a password in a URL (user:pass@host) before it is logged.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[unparsable]"
+	}
+	return u.Redacted()
 }

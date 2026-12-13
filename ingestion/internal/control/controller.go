@@ -2,8 +2,9 @@
 // stopped) with one goroutine that owns the replay, and the HTTP API of contracts/openapi/
 // admin-replay.yaml on top of it.
 //
-// Layer 1 has no authentication on these routes: they are reachable only on the internal
-// network. Layer 2 (E2.7) adds the JWT check and the `replay:control` permission here (ADR-016).
+// Every route of the HTTP API is behind a guard that the caller passes in (E2.7: the JWT check
+// and the `replay:control` permission of internal/auth, ADR-016); this package does not know how
+// the check works.
 package control
 
 import (

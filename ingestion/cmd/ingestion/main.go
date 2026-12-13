@@ -1,6 +1,7 @@
 // Command ingestion replays tick datasets into Kafka and serves the replay control API
 // (contracts/openapi/admin-replay.yaml). Configuration comes from the environment only; see the
-// README. Layer 1 has no authentication on the control API: it is for the internal network.
+// README. Every route of the control API needs an access token with the `replay:control`
+// permission, checked here (E2.7); /healthz and /metrics are open.
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/auth"
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/config"
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/control"
 	"github.com/paper-trading-platform/pp-market-data/ingestion/internal/ops"
@@ -83,16 +85,11 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("control API: %w", err)
 	}
 	srv := &http.Server{
-		Handler:           control.Handler(ctl, log),
+		Handler:           control.Handler(ctl, log, controlGuard(cfg, log)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second, // a body that trickles in does not hold a connection for ever
 		IdleTimeout:       60 * time.Second,
 		// no WriteTimeout: Stop may take up to the flush timeout before it answers
-	}
-	if host, _, err := net.SplitHostPort(l.Addr().String()); err == nil {
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-			log.Warn("the control API is listening beyond loopback and has no authentication in Layer 1: keep it on the internal network", "addr", l.Addr().String())
-		}
 	}
 	log.Info("replay control API listening", "addr", l.Addr().String())
 
@@ -145,6 +142,20 @@ func run(log *slog.Logger) error {
 	log.Info("ingestion stopped cleanly")
 	return nil
 }
+
+// controlGuard is the token check in front of every route of the control API: a valid access token
+// from auth (its keys come from AUTH_JWKS_URL, fetched on first use) that carries `replay:control`.
+// The service starts and replays even when auth cannot be reached; the calls are refused until it can.
+func controlGuard(cfg config.Config, log *slog.Logger) control.Guard {
+	keys := auth.NewKeySet(auth.KeySetConfig{
+		URL: cfg.AuthJWKSURL, CacheTTL: cfg.AuthJWKSCache, MinRefresh: cfg.AuthJWKSMinRefresh,
+		FetchTimeout: 5 * time.Second, Log: log,
+	})
+	return auth.Require(auth.NewVerifier(keys, nil), replayControl, log)
+}
+
+// replayControl is the permission of admin-replay.yaml (ADR-016).
+const replayControl = "replay:control"
 
 func datasetSource(cfg config.Config) (reader.Source, error) {
 	if cfg.S3 == nil {

@@ -139,7 +139,7 @@ func TestARealReasonStaysOutOfTheResponseOfAnInvalidDataset(t *testing.T) {
 	c := New(base, func(context.Context, string, int) (Session, error) {
 		return nil, &DatasetInvalidError{ID: "sample", Reason: `open C:\secret\datasets\sample\manifest.json: boom`}
 	}, nil)
-	srv := httptest.NewServer(Handler(c, nil))
+	srv := httptest.NewServer(Handler(c, nil, testGuard))
 	defer srv.Close()
 	res, body := send(t, "POST", srv.URL+"/start", `{"datasetId":"sample"}`)
 	if res.StatusCode != 500 || strings.Contains(string(body), "secret") || strings.Contains(string(body), "manifest.json") {
@@ -149,7 +149,7 @@ func TestARealReasonStaysOutOfTheResponseOfAnInvalidDataset(t *testing.T) {
 
 func TestSpeedNullIsAValidationErrorAndABadSpeedIsA400InAnyState(t *testing.T) {
 	c, _ := newCtl(t, "sample")
-	srv := httptest.NewServer(Handler(c, nil))
+	srv := httptest.NewServer(Handler(c, nil, testGuard))
 	defer srv.Close()
 	for _, tc := range []struct{ path, body string }{
 		{"/start", `{"datasetId":"sample","speed":null}`},

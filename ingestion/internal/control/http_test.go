@@ -89,13 +89,19 @@ func do(t *testing.T, tc call) (reply, []byte) {
 		inStateOn(t, c, tc.state)
 	}
 	f.err = tc.factory
-	srv := httptest.NewServer(Handler(c, nil))
+	srv := httptest.NewServer(Handler(c, nil, testGuard))
 	defer srv.Close()
 	return send(t, tc.method, srv.URL+tc.path, tc.body)
 }
 
 // send makes one request with a request id and returns the response and its body, closed.
 func send(t *testing.T, method, url, body string) (reply, []byte) {
+	t.Helper()
+	return sendAs(t, "Bearer "+adminToken, method, url, body)
+}
+
+// sendAs is send with the given Authorization header ("" for none).
+func sendAs(t *testing.T, authorization, method, url, body string) (reply, []byte) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
 	if err != nil {
@@ -105,6 +111,9 @@ func send(t *testing.T, method, url, body string) (reply, []byte) {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Request-Id", "req-123")
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +233,7 @@ func TestEveryRouteAndStatusCodeOfTheContractHasAHandlerTestAndItsBodyValidates(
 				c.state = Paused
 				c.mu.Unlock()
 			}
-			srv := httptest.NewServer(Handler(c, nil))
+			srv := httptest.NewServer(Handler(c, nil, testGuard))
 			res, b := send(t, r.method, srv.URL+r.path, r.body)
 			srv.Close()
 			if res.StatusCode != 500 || validateJSON(t, problemSchema, b) != nil {
@@ -238,13 +247,32 @@ func TestEveryRouteAndStatusCodeOfTheContractHasAHandlerTestAndItsBodyValidates(
 			covered[r.method+" "+r.path+" 500"] = true
 		}
 	})
+	t.Run("401 and 403 on every route", func(t *testing.T) {
+		for _, r := range allRoutes {
+			c, _ := newCtl(t, "sample")
+			srv := httptest.NewServer(Handler(c, nil, testGuard))
+			for _, tc := range []struct {
+				authorization string
+				want          int
+				typ           string
+			}{{"", 401, "urn:pptrade:problem:unauthorized"}, {"Bearer " + traderToken, 403, "urn:pptrade:problem:forbidden"}} {
+				res, body := sendAs(t, tc.authorization, r.method, srv.URL+r.path, r.body)
+				if res.StatusCode != tc.want || res.Header.Get("Content-Type") != "application/problem+json" || validateJSON(t, problemSchema, body) != nil {
+					t.Fatalf("%s %s: %d %s %s", r.method, r.path, res.StatusCode, res.Header.Get("Content-Type"), body)
+				}
+				var p problem
+				_ = json.Unmarshal(body, &p)
+				if p.Type != tc.typ || p.Status != tc.want {
+					t.Fatalf("%s %s: problem %+v", r.method, r.path, p)
+				}
+				covered[r.method+" "+r.path+" "+itoa(tc.want)] = true
+			}
+			srv.Close()
+		}
+	})
 	t.Run("the contract is covered", func(t *testing.T) {
-		// 401 and 403 belong to the gateway and to E2.7 (Layer 2): these routes have no authentication yet.
 		var missing []string
 		for _, op := range contract {
-			if strings.HasSuffix(op, " 401") || strings.HasSuffix(op, " 403") {
-				continue
-			}
 			if !covered[op] {
 				missing = append(missing, op)
 			}
@@ -275,7 +303,7 @@ func (p panicky) boom() {
 
 func TestUnknownRoutesAndWrongMethodsAreNotOurRoutes(t *testing.T) {
 	c, _ := newCtl(t, "sample")
-	srv := httptest.NewServer(Handler(c, nil))
+	srv := httptest.NewServer(Handler(c, nil, testGuard))
 	defer srv.Close()
 	for _, r := range []struct {
 		method, path string
@@ -290,7 +318,7 @@ func TestUnknownRoutesAndWrongMethodsAreNotOurRoutes(t *testing.T) {
 
 func TestAnOversizedBodyIsRefused(t *testing.T) {
 	c, _ := newCtl(t, "sample")
-	srv := httptest.NewServer(Handler(c, nil))
+	srv := httptest.NewServer(Handler(c, nil, testGuard))
 	defer srv.Close()
 	big := `{"datasetId":"sample","speed":1,"pad":"` + strings.Repeat("x", 100<<10) + `"}`
 	res, _ := send(t, "POST", srv.URL+"/start", big)

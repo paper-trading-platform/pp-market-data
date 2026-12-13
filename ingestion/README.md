@@ -55,21 +55,33 @@ make test-integration # the sample read back from the dev stack's SeaweedFS (nee
 States: `idle` → `running` ⇄ `paused` → `stopped`; `stopped` → `running` starts again from the beginning of the dataset. Start is allowed from `idle` and `stopped`, speed only while `running` or `paused`; anything else is 409 (`urn:pptrade:problem:illegal-transition`). An unknown dataset is 404, a speed outside 1 to 100 (or a body that is not valid) is 400. When the dataset ends the state is `stopped`.
 
 ```bash
-curl -s localhost:8081/status
-curl -s -X POST localhost:8081/start -d '{"datasetId":"binance-2025-11-2026-10","speed":20}'
-curl -s -X POST localhost:8081/pause
-curl -s -X POST localhost:8081/resume
-curl -s -X POST localhost:8081/speed -d '{"speed":100}'
-curl -s -X POST localhost:8081/stop
+# $TOKEN is an access token of an admin (the `replay:control` permission), for example the accessToken of POST /api/auth/login
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8081/status
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8081/start -d '{"datasetId":"binance-2025-11-2026-10","speed":20}'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8081/pause
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8081/resume
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8081/speed -d '{"speed":100}'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8081/stop
 ```
 
-**There is no authentication on these routes in Layer 1.** The API listens on `127.0.0.1:8081` by default and is meant for the internal network only; do not publish its port. WP **E2.7 (Layer 2)** adds the JWT check and the `replay:control` permission in this service (ADR-016, defence in depth), and the gateway (E12.2) adds its own.
+### Who may call it (E2.7)
+
+Every route of the control API, `GET /status` included, needs an access token with the permission `replay:control` (ADR-016), checked **in this service** even though the gateway (E12.2) has checked it too and forwards the `Authorization` header unchanged. `/healthz` and `/metrics` (the ops port) stay open. `REPLAY_AUTOSTART_DATASET` starts a replay at boot, not over HTTP, so it is not affected. The API still listens on `127.0.0.1:8081` by default and its port should not be published.
+
+- **The token:** `Authorization: Bearer <token>`, one header, the scheme in any case, never a query parameter. RS256 only (`none`, HS256 and every other algorithm are refused); the key is chosen only by the token's `kid` from auth's published key set; issuer `pptrade-auth`; audience `pptrade`; `exp` required; `nbf` and `iat` respected; 30 s of clock skew; `sub` a non-empty UUID; a token longer than 8192 bytes is refused unread. The same rules as market-data-api (E4.5).
+- **The permission:** `perms` must contain `replay:control` as a whole string: no prefix match, no case folding, no role names.
+- **The answers:** no token, or any bad one, is a **401** with `WWW-Authenticate: Bearer` and the problem `urn:pptrade:problem:unauthorized`, with one fixed body that does not say why. A good token without the permission is a **403** (`urn:pptrade:problem:forbidden`). Both are `application/problem+json`.
+- **The key set:** fetched on first use from `AUTH_JWKS_URL`, kept `AUTH_JWKS_CACHE_SECONDS`, looked at again for an unknown `kid` at most every `AUTH_JWKS_MIN_REFRESH_SECONDS` (so random `kid`s cannot make this service hammer auth), a 5 s fetch timeout, at most 10 keys, a document of at most 64 KiB; keys that are not RSA signing keys or are under 2048 bits are ignored. If auth cannot be reached the keys already held serve for one more cache lifetime at most; after that **every token is refused with a 401, never a 500**, and the service keeps running and replaying. It picks the keys up again by itself when auth is back.
+- **Logs:** a refused call logs one info line with its reason class (`missing`, `invalid` or `forbidden`), the method and the path. No token, key, user id or address is logged; a failed key set fetch logs the error type only.
+- **Callers (checked 2026-12-13):** through the gateway, with an admin token: the dashboard's e2e (`web/dashboard/e2e/lib.mjs`, `ensureReplay`), `tools/e2e-smoke` (`StartReplay`) and `deploy/compose/checks/app.sh` (the `/api/admin/replay/*` calls). **Without a token, so refused now:** `deploy/compose/checks/app.sh` line 85 (`wget` of `/status` inside the container, its failure is swallowed so a check is skipped silently), the `wget` recipe in `deploy/compose/README.md`, and the e2e test of `market-data/tick-writer/tests/replay` (`/status`, `/start`; it also sets no `AUTH_JWKS_URL`). Each is outside this folder and needs its own change.
 
 ### Environment
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `CONTROL_LISTEN_ADDR` | `127.0.0.1:8081` | where the control API listens |
+| `AUTH_JWKS_URL` | `http://auth:8080/.well-known/jwks.json` | auth's published keys (the compose network name; no variable is needed there) |
+| `AUTH_JWKS_CACHE_SECONDS`, `AUTH_JWKS_MIN_REFRESH_SECONDS` | `300`, `30` | how long the keys are used, and the least time between two fetches. A value that is not a whole number of seconds, 1 or more, stops the service at start |
 | `DATASETS_DIR` | | a folder whose sub-folders are datasets (the dataset id is the folder name) |
 | `DATASETS_S3_BUCKET`, `DATASETS_S3_ENDPOINT`, `DATASETS_S3_PREFIX`, `DATASETS_S3_USE_SSL` | | datasets in an S3 bucket instead (SeaweedFS, path-style); set exactly one of `DATASETS_DIR` and `DATASETS_S3_BUCKET` |
 | `S3_ACCESS_KEY`, `S3_SECRET_KEY` | | required with a bucket; never logged |
@@ -99,7 +111,7 @@ docker build -t pp/ingestion:dev market-data/ingestion
 docker run --rm --entrypoint id pp/ingestion:dev        # uid=10001(app), not 0
 ```
 
-The image sets `CONTROL_LISTEN_ADDR=0.0.0.0:8081` and `METRICS_LISTEN_ADDR=0.0.0.0:9101` (inside a container the APIs must listen on every interface; **the control API has no authentication in Layer 1, so publish its port to the internal network only**). Its `HEALTHCHECK` runs `ingestion healthcheck`, which asks `/healthz` and exits 0 or 1 (the image has no `curl`). Run it against the dev stack (E0.4), on the compose network (`docker network ls` shows its name; for the project directory `compose` it is `compose_default`), with the stack's `kafka:9092`:
+The image sets `CONTROL_LISTEN_ADDR=0.0.0.0:8081` and `METRICS_LISTEN_ADDR=0.0.0.0:9101` (inside a container the APIs must listen on every interface; the control API needs an admin token (E2.7), and its port should still be published to the internal network only). Its `HEALTHCHECK` runs `ingestion healthcheck`, which asks `/healthz` and exits 0 or 1 (the image has no `curl`). Run it against the dev stack (E0.4), on the compose network (`docker network ls` shows its name; for the project directory `compose` it is `compose_default`), with the stack's `kafka:9092`:
 
 ```bash
 docker run --rm --name ingestion --network compose_default   -e KAFKA_BROKERS=kafka:9092 -e DATASETS_DIR=/datasets -v "$PWD/data/datasets:/datasets:ro"   -p 127.0.0.1:9101:9101 pp/ingestion:dev

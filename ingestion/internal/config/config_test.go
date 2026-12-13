@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(kv map[string]string) func(string) (string, bool) {
@@ -132,5 +133,41 @@ func TestMetricsAddressIsCheckedAndMustDifferFromTheControlAddress(t *testing.T)
 	_, err = fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "METRICS_LISTEN_ADDR": "127.0.0.1:8081"}))
 	if err == nil || !strings.Contains(err.Error(), "must differ") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestTheKeySetSettingsHaveTheDefaultsOfMarketDataAPI(t *testing.T) {
+	clearKafka(t)
+	c, err := fromLookup(env(map[string]string{"DATASETS_DIR": "/d"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AuthJWKSURL != "http://auth:8080/.well-known/jwks.json" || c.AuthJWKSCache != 300*time.Second || c.AuthJWKSMinRefresh != 30*time.Second {
+		t.Fatalf("%q %v %v", c.AuthJWKSURL, c.AuthJWKSCache, c.AuthJWKSMinRefresh)
+	}
+	c, err = fromLookup(env(map[string]string{"DATASETS_DIR": "/d", "AUTH_JWKS_URL": "https://auth.example/keys", "AUTH_JWKS_CACHE_SECONDS": "60", "AUTH_JWKS_MIN_REFRESH_SECONDS": "5"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AuthJWKSURL != "https://auth.example/keys" || c.AuthJWKSCache != time.Minute || c.AuthJWKSMinRefresh != 5*time.Second {
+		t.Fatalf("%q %v %v", c.AuthJWKSURL, c.AuthJWKSCache, c.AuthJWKSMinRefresh)
+	}
+}
+
+func TestBadKeySetSettingsRefuseToStart(t *testing.T) {
+	clearKafka(t)
+	for name, kv := range map[string]map[string]string{
+		"not a URL":         {"AUTH_JWKS_URL": "auth:8080/keys"},
+		"not http":          {"AUTH_JWKS_URL": "file:///etc/passwd"},
+		"cache zero":        {"AUTH_JWKS_CACHE_SECONDS": "0"},
+		"cache negative":    {"AUTH_JWKS_CACHE_SECONDS": "-1"},
+		"cache not a whole": {"AUTH_JWKS_CACHE_SECONDS": "1.5"},
+		"refresh zero":      {"AUTH_JWKS_MIN_REFRESH_SECONDS": "0"},
+		"refresh text":      {"AUTH_JWKS_MIN_REFRESH_SECONDS": "soon"},
+	} {
+		kv["DATASETS_DIR"] = "/d"
+		if _, err := fromLookup(env(kv)); err == nil || !strings.Contains(err.Error(), "AUTH_JWKS") {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }
