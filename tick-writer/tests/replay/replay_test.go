@@ -30,6 +30,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -281,16 +282,35 @@ func writeDataset(t *testing.T, dir, id string, symbols []string, perSymbol int)
 
 // ---- processes ----
 
+// syncBuffer is a process's combined output. The process writes it from exec's goroutines while the test reads it for diagnostics,
+// so every access takes the lock.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
 type proc struct {
 	name string
 	cmd  *exec.Cmd
-	log  *bytes.Buffer
+	log  *syncBuffer
 	done chan struct{}
 }
 
 func start(t *testing.T, name, binary string, env []string, args ...string) *proc {
 	t.Helper()
-	p := &proc{name: name, log: &bytes.Buffer{}, done: make(chan struct{})}
+	p := &proc{name: name, log: &syncBuffer{}, done: make(chan struct{})}
 	p.cmd = exec.CommandContext(context.Background(), filepath.Join(binDir, exe(binary)), args...)
 	p.cmd.Env = append(os.Environ(), env...)
 	p.cmd.Stdout, p.cmd.Stderr = p.log, p.log
@@ -346,12 +366,16 @@ func httpGet(url string) (int, []byte, error) {
 	return resp.StatusCode, b, err
 }
 
-func httpPost(url, body string) (int, error) {
+// httpPost sends a POST; bearer, when not empty, goes in the Authorization header. The token is never logged.
+func httpPost(url, body, bearer string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
 	if err != nil {
 		return 0, err
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -372,7 +396,9 @@ type scenario struct {
 	wPorts  []int
 	data    map[string][]tick
 	total   int
-	ctrl    string // ingestion's control API base URL
+	ctrl    string // ingestion's control API base URL (needs a token)
+	ops     string // ingestion's ops port base URL: /healthz and /metrics, no token
+	signer  *signer
 	ingest  *proc
 }
 
@@ -387,8 +413,8 @@ func (s *scenario) rows() int {
 func (s *scenario) state() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "rows %d of %d", s.rows(), s.total)
-	if code, body, err := httpGet(s.ctrl + "/status"); err == nil {
-		fmt.Fprintf(&b, "; ingestion %d %s", code, body)
+	if code, body, err := httpGet(s.ops + "/healthz"); err == nil {
+		fmt.Fprintf(&b, "; ingestion healthz %d %s", code, body)
 	}
 	for i, w := range s.writers {
 		fmt.Fprintf(&b, "\n--- tick-writer %d (alive %v) ---\n%s", i, w.alive(), tail(w.log.String(), 1500))
@@ -496,16 +522,22 @@ func (s *scenario) watchCommits(admin *kgo.Client) (stop func() (samples int, vi
 	}
 }
 
+// ingestionState is the replay state from ingestion's ops port, GET /healthz, which needs no token (E2.7). The body carries the state
+// even when Kafka does not answer and the status is 503, so the body is read whatever the status; "" when it cannot be read.
 func (s *scenario) ingestionState() string {
-	code, body, err := httpGet(s.ctrl + "/status")
-	if err != nil || code != 200 {
+	_, body, err := httpGet(s.ops + "/healthz")
+	if err != nil {
 		return ""
 	}
-	var st struct {
-		State string `json:"state"`
+	var h struct {
+		Replay struct {
+			State string `json:"state"`
+		} `json:"replay"`
 	}
-	_ = json.Unmarshal(body, &st)
-	return st.State
+	if json.Unmarshal(body, &h) != nil {
+		return ""
+	}
+	return h.Replay.State
 }
 
 // runScenario replays the dataset with nWriters tick-writers in one group, kills writer 0 at a random point between 30 and 70 % of the
@@ -558,13 +590,17 @@ func runScenario(t *testing.T, nWriters int) {
 	for i := range s.writers {
 		s.startWriter(i)
 	}
+	// the key set that stands in for auth: ingestion checks the admin token of the control API against it (E2.7)
+	s.signer = newSigner(t)
 	ctrlPort, _ := freePort()
 	metricsPort, _ := freePort()
 	s.ctrl = fmt.Sprintf("http://127.0.0.1:%d", ctrlPort)
+	s.ops = fmt.Sprintf("http://127.0.0.1:%d", metricsPort)
 	s.ingest = start(t, "ingestion", "ingestion", []string{
 		"KAFKA_BROKERS=" + strings.Join(brokers, ","), "KAFKA_TOPIC_TICKS=" + s.topic, "DATASETS_DIR=" + dir,
 		"REPLAY_AUTOSTART_DATASET=" + datasetID, "REPLAY_AUTOSTART_SPEED=100",
 		fmt.Sprintf("CONTROL_LISTEN_ADDR=127.0.0.1:%d", ctrlPort), fmt.Sprintf("METRICS_LISTEN_ADDR=127.0.0.1:%d", metricsPort),
+		"AUTH_JWKS_URL=" + s.signer.jwksURL(),
 	})
 
 	stopWatching := s.watchCommits(admin)
@@ -597,10 +633,15 @@ func runScenario(t *testing.T, nWriters int) {
 	s.assertEndState(symbols)
 
 	// the same dataset again: a second replay through the same topic and group changes nothing in the stores
+	// the control API refuses a call without a token (E2.7), and the refusal changes nothing
+	body := fmt.Sprintf(`{"datasetId":%q,"speed":100}`, datasetID)
+	if code, err := httpPost(s.ctrl+"/start", body, ""); err != nil || code != http.StatusUnauthorized {
+		t.Fatalf("POST /start without a token: got %d %v, want 401\n%s", code, err, s.state())
+	}
 	before := s.committed()
-	code, err := httpPost(s.ctrl+"/start", fmt.Sprintf(`{"datasetId":%q,"speed":100}`, datasetID))
+	code, err := httpPost(s.ctrl+"/start", body, s.signer.adminToken(t))
 	if err != nil || code/100 != 2 {
-		t.Fatalf("starting the second replay: %d %v\n%s", code, err, s.state())
+		t.Fatalf("starting the second replay with a token: %d %v\n%s", code, err, s.state())
 	}
 	until(t, "the second replay to be consumed", 3*time.Minute, func() bool { return s.committed() >= before+float64(s.total) }, s.state)
 	until(t, "the second replay to finish", 3*time.Minute, func() bool { return s.ingestionState() == "stopped" }, s.state)
