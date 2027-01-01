@@ -1,10 +1,12 @@
 using MarketData.Api.Features.Bars.GetBars;
+using MarketData.Api.Features.Instruments.ChangeStatus;
 using MarketData.Api.Features.Instruments.GetDetail;
 using MarketData.Api.Features.Instruments.Search;
 using MarketData.Api.Features.Prices.GetLatest;
 using MarketData.Api.Features.Watchlists;
 using MarketData.Api.Infrastructure;
 using MarketData.Api.Infrastructure.Auth;
+using MarketData.Api.Infrastructure.InstrumentStatus;
 using MarketData.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -52,6 +54,9 @@ builder.Services.AddSingleton(sp =>
 });
 builder.Services.AddSingleton<TokenValidator>();
 builder.Services.AddSingleton<RequireUser>();
+// Instrument status (E17.4): the relay publishes admin status changes to Kafka at least once; it is off without MARKETDATA_KAFKA_BOOTSTRAP_SERVERS.
+builder.Services.TryAddSingleton<IStatusPublisherFactory, KafkaStatusPublisherFactory>();
+builder.Services.AddHostedService<InstrumentStatusRelayService>();
 var app = builder.Build();
 
 if (string.IsNullOrWhiteSpace(app.Configuration["MARKETDATA_DB_CONNECTION"]))
@@ -67,9 +72,17 @@ if (BarsConfigError(app.Configuration) is { } problem)
     return 2;
 }
 
+if (RelaySettings.TryRead(app.Configuration, out var badRelayVariable) is null)
+{
+    // The name only, never the value.
+    Console.Error.WriteLine($"error: {badRelayVariable} is not valid (digits only, 50 to 60000)");
+    return 2;
+}
+
 app.MapGet("/healthz", () => Results.Ok());
 app.MapSearchInstruments();
 app.MapGetInstrument();
+app.MapChangeInstrumentStatus();
 app.MapGetBars();
 app.MapGetLatestPrices();
 app.MapWatchlists();

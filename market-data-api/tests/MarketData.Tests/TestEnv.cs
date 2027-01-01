@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
+using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
 
 namespace MarketData.Tests;
@@ -23,6 +24,9 @@ public sealed class PostgresFixture : IAsyncLifetime
     private readonly Lazy<Task<(IContainer Container, string Address)>> _valkey = new(StartValkeyAsync);
     private readonly Lazy<Task<BarsDatabase>> _bars;
 
+    // A real Kafka (the compose image) with the `instrument-status` topic as topics.yaml defines it, started the first time a test needs it (E17.4).
+    private readonly Lazy<Task<KafkaContainer>> _kafka = new(StartKafkaAsync);
+
     public PostgresFixture() => _bars = new(() => BarsDatabase.CreateAsync(_container.GetConnectionString()));
 
     public Task InitializeAsync() => _container.StartAsync();
@@ -30,6 +34,7 @@ public sealed class PostgresFixture : IAsyncLifetime
     public async Task DisposeAsync()
     {
         if (_valkey.IsValueCreated) await (await _valkey.Value).Container.DisposeAsync();
+        if (_kafka.IsValueCreated) await (await _kafka.Value).DisposeAsync();
         await _container.DisposeAsync();
     }
 
@@ -42,6 +47,24 @@ public sealed class PostgresFixture : IAsyncLifetime
         await container.StartAsync();
         return (container, $"{container.Hostname}:{container.GetMappedPublicPort(6379)}");
     }
+
+    private static async Task<KafkaContainer> StartKafkaAsync()
+    {
+        var container = new KafkaBuilder("apache/kafka:3.9.0").Build();
+        await container.StartAsync();
+        using var admin = new Confluent.Kafka.AdminClientBuilder(new Confluent.Kafka.AdminClientConfig { BootstrapServers = container.GetBootstrapAddress() }).Build();
+        await admin.CreateTopicsAsync([new Confluent.Kafka.Admin.TopicSpecification
+        {
+            Name = "instrument-status", NumPartitions = 1, ReplicationFactor = 1, Configs = new() { ["cleanup.policy"] = "compact" },
+        }]);
+        return container;
+    }
+
+    /// <summary>The bootstrap address of a real Kafka that has the `instrument-status` topic.</summary>
+    public async Task<string> KafkaBootstrapAsync() => (await _kafka.Value).GetBootstrapAddress();
+
+    /// <summary>The Docker id of the Kafka container (tests pause it to simulate a broker that does not answer).</summary>
+    public async Task<string> KafkaContainerIdAsync() => (await _kafka.Value).Id;
 
     /// <summary>host:port of a real Valkey.</summary>
     public async Task<string> ValkeyAddressAsync() => (await _valkey.Value).Address;

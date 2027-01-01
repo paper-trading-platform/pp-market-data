@@ -49,6 +49,22 @@ namespace MarketData.Api.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("status");
 
+                    b.Property<DateTimeOffset?>("StatusChangedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("status_changed_at");
+
+                    b.Property<long>("StatusPublishedVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("status_published_version");
+
+                    b.Property<long>("StatusVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("status_version");
+
                     b.Property<bool>("Synthetic")
                         .HasColumnType("boolean")
                         .HasColumnName("synthetic");
@@ -80,6 +96,10 @@ namespace MarketData.Api.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_instruments_name", "btrim(name) <> ''");
 
                             t.HasCheckConstraint("ck_instruments_status", "status IN ('active','disabled')");
+
+                            t.HasCheckConstraint("ck_instruments_status_published", "status_published_version <= status_version");
+
+                            t.HasCheckConstraint("ck_instruments_status_version", "status_version >= 0");
 
                             t.HasCheckConstraint("ck_instruments_symbol", "symbol ~ '^[A-Z0-9]{2,20}$'");
 

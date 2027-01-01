@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MarketData.Api.Infrastructure.Persistence;
 
-// The market-data API's own tables: instruments (E4.1) and the users' watchlists (E4.5). The bar views and
+// The market-data API's own tables: instruments (E4.1, and their admin status from E17.4) and the users' watchlists (E4.5). The bar views and
 // the latest prices belong to tick-writer and are only read (ADR-008), so they are not part of this model.
 public sealed class MarketDataDbContext(DbContextOptions<MarketDataDbContext> options) : DbContext(options)
 {
@@ -24,6 +24,8 @@ public sealed class MarketDataDbContext(DbContextOptions<MarketDataDbContext> op
                 t.HasCheckConstraint("ck_instruments_currency", "currency = 'USD'");
                 t.HasCheckConstraint("ck_instruments_tick_size", "tick_size > 0");
                 t.HasCheckConstraint("ck_instruments_status", "status IN ('active','disabled')");
+                t.HasCheckConstraint("ck_instruments_status_version", "status_version >= 0");
+                t.HasCheckConstraint("ck_instruments_status_published", "status_published_version <= status_version");
             });
             e.HasKey(x => x.Symbol);
             e.Property(x => x.Symbol).HasColumnName("symbol");
@@ -34,6 +36,12 @@ public sealed class MarketDataDbContext(DbContextOptions<MarketDataDbContext> op
             e.Property(x => x.Status).HasColumnName("status");
             e.Property(x => x.Synthetic).HasColumnName("synthetic");
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("now()");
+            // Status changes by an admin (E17.4): the version rises by one per real change, the published version is the last one announced on the topic.
+            e.Property(x => x.StatusVersion).HasColumnName("status_version").HasDefaultValue(0L);
+            e.Property(x => x.StatusChangedAt).HasColumnName("status_changed_at");
+            e.Property(x => x.StatusPublishedVersion).HasColumnName("status_published_version").HasDefaultValue(0L);
+            // The relay's partial index (ix_instruments_status_unpublished: the rows whose latest change is not on the topic yet) is created by hand in
+            // the InstrumentStatus migration: EF merges two indexes on one column into one.
             // Search (E4.1): LIKE 'abc%' and the similarity operator % both use a trigram index (gin_trgm_ops). A trigram
             // index cannot help with a pattern shorter than 3 characters, so a btree for symbol prefixes covers the short
             // ones. EF cannot express the index on lower(name) or two indexes on one column: the migration adds those by hand.
@@ -76,6 +84,9 @@ public sealed class InstrumentRow
     public string Status { get; set; } = "active";
     public bool Synthetic { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+    public long StatusVersion { get; set; }
+    public DateTimeOffset? StatusChangedAt { get; set; }
+    public long StatusPublishedVersion { get; set; }
 }
 
 public sealed class WatchlistRow

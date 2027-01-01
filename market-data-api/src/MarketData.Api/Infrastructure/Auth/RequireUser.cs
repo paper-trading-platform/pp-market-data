@@ -6,7 +6,7 @@ namespace MarketData.Api.Infrastructure.Auth;
 /// </summary>
 public sealed class RequireUser(TokenValidator validator) : IEndpointFilter
 {
-    private const string Key = "pp.user";
+    internal const string Key = "pp.user";
 
     public static Guid UserOf(HttpContext http) => (Guid)http.Items[Key]!;
 

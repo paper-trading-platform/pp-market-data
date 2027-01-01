@@ -12,7 +12,9 @@ public sealed class SeedFileException(string message) : Exception(message);
 /// validated completely before anything is written, and written in one transaction: a bad file changes nothing.
 /// Loading is an upsert: running it twice changes nothing, a changed row is updated, and a symbol that is no longer
 /// in the file is left alone (the format leaves reload policy to this reader; deleting would orphan the watchlists
-/// and orders that refer to the symbol).
+/// and orders that refer to the symbol). The file's `status` is the starting status: once an admin has changed an
+/// instrument (`status_version` above 0, E17.4) the file no longer sets its status, or every `migrate` run would
+/// silently undo the admin's decision, with no event on the topic. The other fields still follow the file.
 /// </summary>
 public static partial class InstrumentSeed
 {
@@ -42,9 +44,11 @@ public static partial class InstrumentSeed
             FROM unnest(@symbols, @names, @exchanges, @ticks, @statuses, @synthetics) AS u(s, n, e, t, st, sy)
             ON CONFLICT (symbol) DO UPDATE
                SET name = EXCLUDED.name, exchange = EXCLUDED.exchange, tick_size = EXCLUDED.tick_size,
-                   status = EXCLUDED.status, synthetic = EXCLUDED.synthetic, updated_at = now()
+                   status = CASE WHEN instruments.status_version > 0 THEN instruments.status ELSE EXCLUDED.status END,
+                   synthetic = EXCLUDED.synthetic, updated_at = now()
              WHERE (instruments.name, instruments.exchange, instruments.tick_size, instruments.status, instruments.synthetic)
-                   IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.exchange, EXCLUDED.tick_size, EXCLUDED.status, EXCLUDED.synthetic)
+                   IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.exchange, EXCLUDED.tick_size,
+                                     CASE WHEN instruments.status_version > 0 THEN instruments.status ELSE EXCLUDED.status END, EXCLUDED.synthetic)
             """, conn, tx))
         {
             cmd.Parameters.AddWithValue("symbols", items.Select(i => i.Symbol).ToArray());
